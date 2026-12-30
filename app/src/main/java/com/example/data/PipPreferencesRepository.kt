@@ -1,0 +1,223 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.PhosphorPreset
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.pipDataStore: DataStore<Preferences> by preferencesDataStore(name = "pipboy_os_prefs")
+
+data class PersistedSnapshot(
+    val settings: PipSettings,
+    val pinnedPackages: Set<String>,
+    val quests: List<QuestItem>,
+    val notes: List<HoloNote>,
+    val waypoints: List<MapWaypoint>,
+    val specialValues: Map<String, Int>,
+    val activePerkIds: Set<String>,
+)
+
+class PipPreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val PRESET = stringPreferencesKey("preset_id")
+        val SCANLINE_OPACITY = floatPreferencesKey("scanline_opacity")
+        val GLOW_STRENGTH = floatPreferencesKey("glow_strength")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val USE_24H = booleanPreferencesKey("use_24h")
+        val USE_METRIC = booleanPreferencesKey("use_metric")
+        val CRT_FLICKER = booleanPreferencesKey("crt_flicker")
+        val HAPTICS = booleanPreferencesKey("haptics")
+        val STEP_GOAL = intPreferencesKey("step_goal")
+        val PINNED_PACKAGES = stringSetPreferencesKey("pinned_packages")
+        val QUESTS_JSON = stringPreferencesKey("quests_json")
+        val NOTES_JSON = stringPreferencesKey("notes_json")
+        val WAYPOINTS_JSON = stringPreferencesKey("waypoints_json")
+        val SPECIAL_JSON = stringPreferencesKey("special_json")
+        val ACTIVE_PERKS = stringSetPreferencesKey("active_perks")
+    }
+
+    val snapshotFlow: Flow<PersistedSnapshot> = context.pipDataStore.data.map { prefs ->
+        val settings = PipSettings(
+            preset = PhosphorPreset.fromId(prefs[Keys.PRESET] ?: PhosphorPreset.GREEN.id),
+            scanlineOpacity = prefs[Keys.SCANLINE_OPACITY] ?: 0.38f,
+            glowStrength = prefs[Keys.GLOW_STRENGTH] ?: 1.0f,
+            fontScale = prefs[Keys.FONT_SCALE] ?: 1.0f,
+            use24HourClock = prefs[Keys.USE_24H] ?: true,
+            useMetricUnits = prefs[Keys.USE_METRIC] ?: true,
+            crtFlickerEnabled = prefs[Keys.CRT_FLICKER] ?: true,
+            hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+            stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
+        )
+
+        PersistedSnapshot(
+            settings = settings,
+            pinnedPackages = prefs[Keys.PINNED_PACKAGES] ?: emptySet(),
+            quests = decodeQuests(prefs[Keys.QUESTS_JSON]),
+            notes = decodeNotes(prefs[Keys.NOTES_JSON]),
+            waypoints = decodeWaypoints(prefs[Keys.WAYPOINTS_JSON]),
+            specialValues = decodeSpecial(prefs[Keys.SPECIAL_JSON]),
+            activePerkIds = prefs[Keys.ACTIVE_PERKS] ?: defaultPerks().filter { it.active }.map { it.id }.toSet(),
+        )
+    }
+
+    suspend fun saveSettings(settings: PipSettings) {
+        context.pipDataStore.edit { prefs ->
+            prefs[Keys.PRESET] = settings.preset.id
+            prefs[Keys.SCANLINE_OPACITY] = settings.scanlineOpacity
+            prefs[Keys.GLOW_STRENGTH] = settings.glowStrength
+            prefs[Keys.FONT_SCALE] = settings.fontScale
+            prefs[Keys.USE_24H] = settings.use24HourClock
+            prefs[Keys.USE_METRIC] = settings.useMetricUnits
+            prefs[Keys.CRT_FLICKER] = settings.crtFlickerEnabled
+            prefs[Keys.HAPTICS] = settings.hapticsEnabled
+            prefs[Keys.STEP_GOAL] = settings.stepGoal
+        }
+    }
+
+    suspend fun savePinnedPackages(packages: Set<String>) {
+        context.pipDataStore.edit { it[Keys.PINNED_PACKAGES] = packages }
+    }
+
+    suspend fun saveQuests(quests: List<QuestItem>) {
+        val arr = JSONArray()
+        quests.forEach { q ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", q.id)
+                    put("title", q.title)
+                    put("detail", q.detail)
+                    put("completed", q.completed)
+                },
+            )
+        }
+        context.pipDataStore.edit { it[Keys.QUESTS_JSON] = arr.toString() }
+    }
+
+    suspend fun saveNotes(notes: List<HoloNote>) {
+        val arr = JSONArray()
+        notes.forEach { n ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", n.id)
+                    put("title", n.title)
+                    put("body", n.body)
+                    put("timestamp", n.timestamp)
+                },
+            )
+        }
+        context.pipDataStore.edit { it[Keys.NOTES_JSON] = arr.toString() }
+    }
+
+    suspend fun saveWaypoints(waypoints: List<MapWaypoint>) {
+        val arr = JSONArray()
+        waypoints.forEach { w ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", w.id)
+                    put("name", w.name)
+                    put("x", w.xNorm.toDouble())
+                    put("y", w.yNorm.toDouble())
+                    put("type", w.type)
+                },
+            )
+        }
+        context.pipDataStore.edit { it[Keys.WAYPOINTS_JSON] = arr.toString() }
+    }
+
+    suspend fun saveSpecialValues(values: Map<String, Int>) {
+        val obj = JSONObject()
+        values.forEach { (k, v) -> obj.put(k, v) }
+        context.pipDataStore.edit { it[Keys.SPECIAL_JSON] = obj.toString() }
+    }
+
+    suspend fun saveActivePerks(perkIds: Set<String>) {
+        context.pipDataStore.edit { it[Keys.ACTIVE_PERKS] = perkIds }
+    }
+
+    suspend fun resetDefaults() {
+        context.pipDataStore.edit { it.clear() }
+    }
+
+    private fun decodeQuests(raw: String?): List<QuestItem> {
+        if (raw.isNullOrBlank()) return defaultQuests()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        QuestItem(
+                            id = o.getString("id"),
+                            title = o.getString("title"),
+                            detail = o.optString("detail", ""),
+                            completed = o.optBoolean("completed", false),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { defaultQuests() }
+    }
+
+    private fun decodeNotes(raw: String?): List<HoloNote> {
+        if (raw.isNullOrBlank()) return defaultNotes()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        HoloNote(
+                            id = o.getString("id"),
+                            title = o.getString("title"),
+                            body = o.getString("body"),
+                            timestamp = o.optString("timestamp", "HOY"),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { defaultNotes() }
+    }
+
+    private fun decodeWaypoints(raw: String?): List<MapWaypoint> {
+        if (raw.isNullOrBlank()) return defaultWaypoints()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        MapWaypoint(
+                            id = o.getString("id"),
+                            name = o.getString("name"),
+                            xNorm = o.getDouble("x").toFloat(),
+                            yNorm = o.getDouble("y").toFloat(),
+                            type = o.optString("type", "CUSTOM"),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { defaultWaypoints() }
+    }
+
+    private fun decodeSpecial(raw: String?): Map<String, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k -> put(k, obj.getInt(k)) }
+            }
+        }.getOrElse { emptyMap() }
+    }
+}

@@ -1,0 +1,282 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.PipUiState
+import com.example.ui.components.PipPanelBox
+import com.example.ui.theme.LocalPipPalette
+import com.example.ui.theme.PhosphorPreset
+
+@Composable
+fun SysScreen(
+    state: PipUiState,
+    onSelectPreset: (PhosphorPreset) -> Unit,
+    onScanlineChange: (Float) -> Unit,
+    onGlowChange: (Float) -> Unit,
+    onFontScaleChange: (Float) -> Unit,
+    onToggle24H: () -> Unit,
+    onToggleMetricUnits: () -> Unit,
+    onToggleFlicker: () -> Unit,
+    onToggleHaptics: () -> Unit,
+    onOpenHomeLauncherSettings: () -> Unit,
+    onOpenDeefitBridge: () -> Unit,
+    onFactoryReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val s = state.settings
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PipPanelBox(highlighted = true) {
+            Text("PALETA DE FÓSFORO AMOLED", style = MaterialTheme.typography.titleSmall, color = primary)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PhosphorPreset.entries.forEach { preset ->
+                    val selected = preset == s.preset
+                    Surface(
+                        onClick = { onSelectPreset(preset) },
+                        color = if (selected) preset.soft else Color(0xFF050805),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) preset.primary else MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("preset_${preset.id.lowercase()}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(preset.primary)
+                                        .border(1.dp, Color.Black, CircleShape),
+                                )
+                                Text(
+                                    text = preset.label.uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = preset.primary,
+                                )
+                            }
+                            Text(
+                                text = if (selected) "[ACTIVO]" else preset.hexLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = preset.bright,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        PipPanelBox {
+            Text("CALIBRACIÓN VISUAL CRT", style = MaterialTheme.typography.titleSmall, color = primary)
+            Spacer(Modifier.height(8.dp))
+
+            SliderRow(
+                label = "LÍNEAS SCANLINE",
+                valueText = "${(s.scanlineOpacity * 100).toInt()}%",
+                value = s.scanlineOpacity,
+                range = 0f..1f,
+                onValueChange = onScanlineChange,
+                tag = "slider_scanlines",
+            )
+            SliderRow(
+                label = "BRILLO DE FÓSFORO",
+                valueText = "${(s.glowStrength * 100).toInt()}%",
+                value = s.glowStrength,
+                range = 0f..1.5f,
+                onValueChange = onGlowChange,
+                tag = "slider_glow",
+            )
+            SliderRow(
+                label = "ESCALA DE FUENTE",
+                valueText = "${"%.2f".format(s.fontScale)}x",
+                value = s.fontScale,
+                range = 0.85f..1.25f,
+                onValueChange = onFontScaleChange,
+                tag = "slider_font_scale",
+            )
+        }
+
+        PipPanelBox {
+            Text("PREFERENCIAS DE TERMINAL", style = MaterialTheme.typography.titleSmall, color = primary)
+            Spacer(Modifier.height(6.dp))
+            ToggleRow("RELOJ FORMATO 24H", s.use24HourClock, onToggle24H, "switch_24h")
+            ToggleRow(
+                label = if (s.useMetricUnits) "UNIDADES: MÉTRICAS (KM)" else "UNIDADES: IMPERIALES (MI)",
+                checked = s.useMetricUnits,
+                onCheckedChange = onToggleMetricUnits,
+                tag = "switch_metric_units",
+            )
+            ToggleRow("PARPADEO CRT (FLICKER)", s.crtFlickerEnabled, onToggleFlicker, "switch_flicker")
+            ToggleRow("VIBRACIÓN HÁPTICA", s.hapticsEnabled, onToggleHaptics, "switch_haptics")
+        }
+
+        PipPanelBox {
+            Text("INTEGRACIÓN ANDROID & PUENTE", style = MaterialTheme.typography.titleSmall, color = primary)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenHomeLauncherSettings,
+                border = BorderStroke(1.dp, primary),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_set_home_launcher"),
+            ) {
+                Text("ESTABLECER COMO LAUNCHER DE INICIO", style = MaterialTheme.typography.labelMedium)
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onOpenDeefitBridge,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_sys_deefit_bridge"),
+            ) {
+                Text(
+                    text = if (state.isDeefitBridgeEnabled) "PUENTE DEEFIT PRO: ACTIVO" else "ACTIVAR PUENTE DEEFIT PRO",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+
+        OutlinedButton(
+            onClick = onFactoryReset,
+            border = BorderStroke(1.dp, primary),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_factory_reset"),
+        ) {
+            Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("RESTAURAR FÁBRICA ROBCO", style = MaterialTheme.typography.labelMedium)
+        }
+
+        Text(
+            text = "ROBCO INDUSTRIES UNIFIED OPERATING SYSTEM // PIP-OS v3.00",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.preset.mid,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    tag: String,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val palette = LocalPipPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.preset.bright)
+            Text(valueText, style = MaterialTheme.typography.labelSmall, color = primary)
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = primary,
+                activeTrackColor = primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.outline,
+            ),
+            modifier = Modifier.testTag(tag),
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: () -> Unit,
+    tag: String,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val palette = LocalPipPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.preset.bright)
+        Switch(
+            checked = checked,
+            onCheckedChange = { onCheckedChange() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = primary,
+                uncheckedThumbColor = primary,
+                uncheckedTrackColor = Color.Black,
+                uncheckedBorderColor = primary,
+            ),
+            modifier = Modifier.testTag(tag),
+        )
+    }
+}

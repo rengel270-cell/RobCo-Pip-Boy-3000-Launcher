@@ -1,0 +1,622 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.MapSubTab
+import com.example.data.MapVisualStyle
+import com.example.data.PipUiState
+import com.example.ui.components.PipPanelBox
+import com.example.ui.components.PipSubTabRow
+import com.example.ui.theme.LocalPipPalette
+import com.example.ui.theme.PhosphorPreset
+import kotlin.math.cos
+import kotlin.math.sin
+
+private const val DEFAULT_LAT = 8.1222
+private const val DEFAULT_LON = -63.5497
+
+@Composable
+fun MapScreen(
+    state: PipUiState,
+    onSelectSubTab: (MapSubTab) -> Unit,
+    onToggleMapStyle: () -> Unit,
+    onAdjustZoom: (Float) -> Unit,
+    onPanMap: (Float, Float) -> Unit,
+    onRecenter: () -> Unit,
+    onAddWaypoint: (Float, Float) -> Unit,
+    onPermissionsUpdated: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        onPermissionsUpdated()
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        PipSubTabRow(
+            items = MapSubTab.entries,
+            selectedItem = state.mapSubTab,
+            labelProvider = { it.label },
+            onSelect = onSelectSubTab,
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (state.mapSubTab) {
+                MapSubTab.LOCAL -> LocalRadarMapContent(
+                    state = state,
+                    onToggleMapStyle = onToggleMapStyle,
+                    onAdjustZoom = onAdjustZoom,
+                    onPanMap = onPanMap,
+                    onRecenter = onRecenter,
+                    onAddWaypoint = onAddWaypoint,
+                    onRequestLocation = {
+                        locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ),
+                        )
+                    },
+                )
+                MapSubTab.MUNDIAL -> WorldSectorContent(state = state)
+                MapSubTab.BRUJULA -> CompassContent(
+                    azimuthDeg = state.telemetry.compassAzimuthDeg,
+                    latitude = state.telemetry.latitude,
+                    longitude = state.telemetry.longitude,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LocalRadarMapContent(
+    state: PipUiState,
+    onToggleMapStyle: () -> Unit,
+    onAdjustZoom: (Float) -> Unit,
+    onPanMap: (Float, Float) -> Unit,
+    onRecenter: () -> Unit,
+    onAddWaypoint: (Float, Float) -> Unit,
+    onRequestLocation: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val t = state.telemetry
+
+    var preferWebMap by remember { mutableStateOf(true) }
+    var webMapFailed by remember { mutableStateOf(false) }
+    val showWebLeaflet = preferWebMap && state.isOnline && !webMapFailed
+
+    val targetLat = t.latitude ?: DEFAULT_LAT
+    val targetLon = t.longitude ?: DEFAULT_LON
+    val hueDeg = when (state.settings.preset) {
+        PhosphorPreset.GREEN -> 85
+        PhosphorPreset.AMBER -> 10
+        PhosphorPreset.CYAN -> 150
+        PhosphorPreset.CRIMSON -> 320
+        PhosphorPreset.WHITE -> 0
+    }
+    val hexColor = state.settings.preset.hexLabel
+
+    val radarTransition = rememberInfiniteTransition(label = "radar")
+    val sweepAngle by radarTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "radar_sweep",
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = {
+                webMapFailed = false
+                preferWebMap = !preferWebMap
+            },
+            border = BorderStroke(1.dp, primary),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("btn_toggle_map_mode"),
+        ) {
+            Icon(
+                imageVector = if (showWebLeaflet) Icons.Filled.Public else Icons.Filled.Radar,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (showWebLeaflet) "OSM LEAFLET" else "RADAR OFFLINE",
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+
+        OutlinedButton(
+            onClick = onToggleMapStyle,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("btn_toggle_map_style"),
+        ) {
+            Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(state.mapStyle.label, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+
+    if (!showWebLeaflet) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { onAdjustZoom(-0.25f) }, modifier = Modifier.testTag("btn_map_zoom_out")) {
+                Icon(Icons.Filled.Remove, contentDescription = "Alejar mapa", tint = primary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = { onAdjustZoom(0.25f) }, modifier = Modifier.testTag("btn_map_zoom_in")) {
+                Icon(Icons.Filled.Add, contentDescription = "Acercar mapa", tint = primary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onRecenter, modifier = Modifier.testTag("btn_map_recenter")) {
+                Icon(Icons.Filled.MyLocation, contentDescription = "Recentrar radar", tint = primary, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(250.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (state.mapStyle == MapVisualStyle.STYLE_76) Color(0xFF061009) else Color.Black)
+            .border(1.5.dp, primary, RoundedCornerShape(12.dp))
+            .testTag("map_radar_canvas"),
+    ) {
+        if (showWebLeaflet) {
+            val leafletHtml = remember(targetLat, targetLon, hueDeg, hexColor, state.mapStyle) {
+                buildLeafletHtml(
+                    lat = targetLat,
+                    lon = targetLon,
+                    hueDeg = hueDeg,
+                    hexColor = hexColor,
+                    isStyle76 = state.mapStyle == MapVisualStyle.STYLE_76,
+                )
+            }
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        webViewClient = object : WebViewClient() {
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    webMapFailed = true
+                                }
+                            }
+                        }
+                        loadDataWithBaseURL("https://unpkg.com", leafletHtml, "text/html", "UTF-8", null)
+                    }
+                },
+                update = { webView ->
+                    webView.loadDataWithBaseURL("https://unpkg.com", leafletHtml, "text/html", "UTF-8", null)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onPanMap(dragAmount.x / size.width, dragAmount.y / size.height)
+                        }
+                    }
+                    .pointerInput(state.mapZoom, state.mapPanX, state.mapPanY) {
+                        detectTapGestures { offset ->
+                            val normX = ((offset.x / size.width) - 0.5f) * 2f / state.mapZoom - state.mapPanX
+                            val normY = ((offset.y / size.height) - 0.5f) * 2f / state.mapZoom - state.mapPanY
+                            onAddWaypoint(normX, normY)
+                        }
+                    },
+            ) {
+                val cx = size.width / 2f + state.mapPanX * size.width * 0.5f
+                val cy = size.height / 2f + state.mapPanY * size.height * 0.5f
+                val radius = (size.minDimension * 0.45f) * state.mapZoom
+
+                val gridStep = 28.dp.toPx() * state.mapZoom
+                var gx = cx % gridStep
+                while (gx < size.width) {
+                    drawLine(primary.copy(alpha = 0.14f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                    gx += gridStep
+                }
+                var gy = cy % gridStep
+                while (gy < size.height) {
+                    drawLine(primary.copy(alpha = 0.14f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                    gy += gridStep
+                }
+
+                for (ring in 1..3) {
+                    drawCircle(
+                        color = primary.copy(alpha = if (state.mapStyle == MapVisualStyle.STYLE_76) 0.35f else 0.25f),
+                        radius = radius * (ring / 3f),
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 1.2.dp.toPx()),
+                    )
+                }
+
+                rotate(degrees = sweepAngle, pivot = Offset(cx, cy)) {
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            0f to Color.Transparent,
+                            0.75f to Color.Transparent,
+                            1f to primary.copy(alpha = 0.36f),
+                            center = Offset(cx, cy),
+                        ),
+                        startAngle = 0f,
+                        sweepAngle = 55f,
+                        useCenter = true,
+                        topLeft = Offset(cx - radius, cy - radius),
+                        size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+                    )
+                    drawLine(
+                        color = primary,
+                        start = Offset(cx, cy),
+                        end = Offset(cx + radius, cy),
+                        strokeWidth = 2.dp.toPx(),
+                    )
+                }
+
+                state.waypoints.forEach { wp ->
+                    val wx = cx + wp.xNorm * radius
+                    val wy = cy + wp.yNorm * radius
+                    drawCircle(
+                        color = if (wp.type == "CUSTOM") palette.preset.bright else primary,
+                        radius = 5.dp.toPx(),
+                        center = Offset(wx, wy),
+                    )
+                    drawCircle(
+                        color = primary,
+                        radius = 9.dp.toPx(),
+                        center = Offset(wx, wy),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+
+                val playerPath = Path().apply {
+                    moveTo(cx, cy - 8.dp.toPx())
+                    lineTo(cx + 6.dp.toPx(), cy + 6.dp.toPx())
+                    lineTo(cx, cy + 2.dp.toPx())
+                    lineTo(cx - 6.dp.toPx(), cy + 6.dp.toPx())
+                    close()
+                }
+                drawPath(playerPath, color = palette.preset.bright)
+            }
+
+            Text(
+                text = if (!state.isOnline || webMapFailed) {
+                    "SIN RED // MODO RADAR OFFLINE (${"%.4f".format(targetLat)}, ${"%.4f".format(targetLon)})"
+                } else {
+                    "TOCA PARA FIJAR BALIZA · ZOOM ${"%.1f".format(state.mapZoom)}x"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.preset.mid,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp),
+            )
+        }
+    }
+
+    PipPanelBox {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("COORDENADAS DEL SECTOR", style = MaterialTheme.typography.titleSmall, color = primary)
+                Text(
+                    text = "LAT: ${"%.4f".format(targetLat)}  LON: ${"%.4f".format(targetLon)}" +
+                        (if (t.latitude == null) " (BASE)" else " (GPS)"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.preset.bright,
+                )
+                Text(
+                    text = if (t.gpsAccuracyM != null) {
+                        "PRECISIÓN: ±${t.gpsAccuracyM.toInt()} m · MARCADORES: ${state.waypoints.size}"
+                    } else {
+                        "SECTOR INICIAL: 8.1222, -63.5497"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.preset.mid,
+                )
+            }
+            if (!state.hasLocationPermission) {
+                Button(
+                    onClick = onRequestLocation,
+                    colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("btn_grant_location"),
+                ) {
+                    Icon(Icons.Filled.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("GPS", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+
+    PipPanelBox {
+        Text("BALIZAS EN SECTOR (${state.waypoints.size})", style = MaterialTheme.typography.titleSmall, color = primary)
+        Spacer(Modifier.height(4.dp))
+        state.waypoints.forEach { wp ->
+            Text(
+                text = "• [${wp.type}] ${wp.name}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.preset.bright,
+                modifier = Modifier.padding(vertical = 2.dp),
+            )
+        }
+    }
+}
+
+private fun buildLeafletHtml(
+    lat: Double,
+    lon: Double,
+    hueDeg: Int,
+    hexColor: String,
+    isStyle76: Boolean,
+): String {
+    val filterCss = if (isStyle76) {
+        "grayscale(100%) invert(92%) sepia(100%) hue-rotate(${hueDeg}deg) saturate(260%) brightness(0.86) contrast(1.45)"
+    } else {
+        "grayscale(100%) invert(100%) sepia(100%) hue-rotate(${hueDeg}deg) saturate(520%) brightness(0.72) contrast(2.35)"
+    }
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+          <style>
+            html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#000; }
+            .leaflet-tile-pane { filter: $filterCss; }
+            .leaflet-control-attribution { display:none !important; }
+          </style>
+        </head>
+        <body>
+          <div id="map"></div>
+          <script>
+            try {
+              var map = L.map('map', { zoomControl: true }).setView([$lat, $lon], 14);
+              L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+              L.circleMarker([$lat, $lon], {
+                radius: 8, color: '$hexColor', fillColor: '$hexColor', fillOpacity: 0.75
+              }).addTo(map).bindPopup('PIP-BOY SECTOR');
+            } catch(e) { document.body.innerHTML = ''; }
+          </script>
+        </body>
+        </html>
+    """.trimIndent()
+}
+
+@Composable
+private fun WorldSectorContent(state: PipUiState) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val sectors = listOf(
+        "SECTOR 01: CIUDAD BOLÍVAR (8.12, -63.55)" to "BASE ACTIVA // SEÑAL NOMINAL",
+        "SECTOR 02: CORREDOR MOJAVE" to "DESPEJADO // BALIZA 104.7",
+        "SECTOR 03: SUBESTACIÓN ROBCO" to "ACTIVA // ENERGÍA 92%",
+        "SECTOR 04: VALLE SUR" to "PRECAUCIÓN // POLVO ESTÁTICO",
+    )
+
+    PipPanelBox {
+        Text("MAPA GLOBAL DE SECTORES", style = MaterialTheme.typography.titleSmall, color = primary)
+        Spacer(Modifier.height(6.dp))
+        sectors.forEach { (name, status) ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(8.dp),
+            ) {
+                Text(name, style = MaterialTheme.typography.titleSmall, color = primary)
+                Text(status, style = MaterialTheme.typography.labelSmall, color = palette.preset.mid)
+            }
+        }
+    }
+
+    PipPanelBox {
+        Text(
+            text = "RUMBO ACTUAL: ${state.telemetry.compassAzimuthDeg.toInt()}° · MARCADORES: ${state.waypoints.size}",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.preset.bright,
+        )
+    }
+}
+
+@Composable
+private fun CompassContent(
+    azimuthDeg: Float,
+    latitude: Double?,
+    longitude: Double?,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val cardinal = when (((azimuthDeg + 22.5f) % 360f / 45f).toInt()) {
+        0 -> "N"
+        1 -> "NE"
+        2 -> "E"
+        3 -> "SE"
+        4 -> "S"
+        5 -> "SO"
+        6 -> "O"
+        else -> "NO"
+    }
+
+    PipPanelBox(highlighted = true) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Filled.Explore, contentDescription = null, tint = primary, modifier = Modifier.size(18.dp))
+            Text("BRÚJULA MAGNÉTICA EN VIVO", style = MaterialTheme.typography.titleSmall, color = primary)
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(190.dp)) {
+                val r = size.minDimension / 2f - 8.dp.toPx()
+                drawCircle(primary, radius = r, style = Stroke(width = 2.dp.toPx()))
+                drawCircle(primary.copy(alpha = 0.25f), radius = r * 0.7f, style = Stroke(width = 1.dp.toPx()))
+
+                rotate(degrees = -azimuthDeg, pivot = center) {
+                    for (deg in 0 until 360 step 15) {
+                        val rad = Math.toRadians(deg.toDouble() - 90.0)
+                        val inner = if (deg % 45 == 0) r * 0.78f else r * 0.88f
+                        val start = Offset(
+                            center.x + (inner * cos(rad)).toFloat(),
+                            center.y + (inner * sin(rad)).toFloat(),
+                        )
+                        val end = Offset(
+                            center.x + (r * cos(rad)).toFloat(),
+                            center.y + (r * sin(rad)).toFloat(),
+                        )
+                        drawLine(
+                            color = if (deg == 0) palette.preset.bright else primary,
+                            start = start,
+                            end = end,
+                            strokeWidth = if (deg % 90 == 0) 3.dp.toPx() else 1.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    val north = Path().apply {
+                        moveTo(center.x, center.y - r * 0.72f)
+                        lineTo(center.x - 8.dp.toPx(), center.y - r * 0.50f)
+                        lineTo(center.x + 8.dp.toPx(), center.y - r * 0.50f)
+                        close()
+                    }
+                    drawPath(north, color = palette.preset.bright)
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "${azimuthDeg.toInt()}°",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = primary,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = cardinal,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.preset.bright,
+                )
+            }
+        }
+        val lat = latitude ?: DEFAULT_LAT
+        val lon = longitude ?: DEFAULT_LON
+        Text(
+            text = "COORD: ${"%.4f".format(lat)}, ${"%.4f".format(lon)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.preset.mid,
+        )
+    }
+}

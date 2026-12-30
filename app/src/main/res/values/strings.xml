@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Pip-Boy 3000</string>
+    <string name="header_brand">ROBCO PIP-OS v3.00</string>
+    <string name="btn_quick_flash">FLASH</string>
+    <string name="torch_overlay_title">LINTERNA DE PANTALLA ACTIVA</string>
+    <string name="torch_overlay_close">APAGAR LINTERNA</string>
+    <string name="status_ready">SYS // Launcher Pip-Boy 3000 AMOLED listo.</string>
+    <string name="tab_stat">STAT</string>
+    <string name="tab_inv">INV</string>
+    <string name="tab_data">DATA</string>
+    <string name="tab_map">MAP</string>
+    <string name="tab_radio">RADIO</string>
+    <string name="tab_sys">SYS</string>
+</resources>

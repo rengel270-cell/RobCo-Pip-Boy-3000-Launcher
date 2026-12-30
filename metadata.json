@@ -1,0 +1,6 @@
+{
+  "name": "Pip-Boy 3000",
+  "description": "Launcher y terminal AMOLED retro-futurista estilo Pip-Boy 3000 con biometría, mapa radar, radio sintetizada, holo-galería y calibración CRT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

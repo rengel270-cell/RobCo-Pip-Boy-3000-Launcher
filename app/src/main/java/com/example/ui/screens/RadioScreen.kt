@@ -1,0 +1,322 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.LocalAudioTrack
+import com.example.data.PipUiState
+import com.example.data.RadioStation
+import com.example.ui.components.PipPanelBox
+import com.example.ui.theme.LocalPipPalette
+import kotlin.math.abs
+import kotlin.math.sin
+
+@Composable
+fun RadioScreen(
+    state: PipUiState,
+    onSelectStation: (RadioStation) -> Unit,
+    onAddLocalTracks: (List<Uri>) -> Unit,
+    onPlayLocalTrack: (LocalAudioTrack) -> Unit,
+    onTogglePlayback: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val activeStation = state.stations.firstOrNull { it.id == state.activeStationId } ?: state.stations.first()
+    val activeTrack = state.localTracks.firstOrNull { it.id == state.activeLocalTrackId }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) onAddLocalTracks(uris)
+    }
+
+    val waveTransition = rememberInfiniteTransition(label = "radio_wave")
+    val phase by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "radio_phase",
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PipPanelBox(highlighted = state.isRadioPlaying) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Filled.Radio, contentDescription = null, tint = primary, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (state.isLocalAudioMode && activeTrack != null) {
+                            "REPRODUCTOR LOCAL"
+                        } else {
+                            "OSCILOSCOPIO DE RADIO"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = primary,
+                    )
+                }
+                Text(
+                    text = if (state.isLocalAudioMode && activeTrack != null) {
+                        activeTrack.sizeLabel
+                    } else {
+                        activeStation.freq
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.preset.bright,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Oscilloscope + Visual Equalizer Bars
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
+            ) {
+                val eqCount = 16
+                val barSpacing = 4.dp.toPx()
+                val barWidth = ((size.width - barSpacing * (eqCount + 1)) / eqCount).coerceAtLeast(4f)
+                for (i in 0 until eqCount) {
+                    val norm = if (state.isRadioPlaying) {
+                        (0.2f + 0.78f * abs(sin(phase * 1.4f + i * 0.65f))).coerceIn(0.12f, 1f) *
+                            (0.35f + 0.65f * state.radioVolume)
+                    } else {
+                        0.08f
+                    }
+                    val bh = size.height * 0.8f * norm
+                    val bx = barSpacing + i * (barWidth + barSpacing)
+                    drawRoundRect(
+                        color = primary.copy(alpha = 0.28f),
+                        topLeft = Offset(bx, size.height - bh),
+                        size = Size(barWidth, bh),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    )
+                }
+
+                val midY = size.height / 2f
+                drawLine(primary.copy(alpha = 0.25f), Offset(0f, midY), Offset(size.width, midY), 1f)
+
+                val path = Path()
+                val samples = 110
+                val activeAmp = if (state.isRadioPlaying) (size.height * 0.34f * (0.4f + 0.6f * state.radioVolume)) else 2.dp.toPx()
+                val freqMultiplier = 2.5f + activeStation.mode * 1.15f
+                for (i in 0..samples) {
+                    val xn = i.toFloat() / samples
+                    val env = sin(xn * Math.PI).toFloat()
+                    val carrier = sin(xn * freqMultiplier * 2f * Math.PI.toFloat() + phase)
+                    val harmonic = 0.45f * sin(xn * (freqMultiplier * 2.2f) * 2f * Math.PI.toFloat() - phase * 1.7f)
+                    val y = midY + (carrier + harmonic) * 0.7f * activeAmp * env
+                    val x = xn * size.width
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, color = primary, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Button(
+                onClick = onTogglePlayback,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = primary,
+                    contentColor = Color.Black,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_radio_play_pause"),
+            ) {
+                Icon(
+                    imageVector = if (state.isRadioPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (state.isRadioPlaying) "SILENCIAR AUDIO" else "REPRODUCIR / SINTONIZAR",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Volumen", tint = primary, modifier = Modifier.size(18.dp))
+                Slider(
+                    value = state.radioVolume,
+                    onValueChange = onVolumeChange,
+                    colors = SliderDefaults.colors(
+                        thumbColor = primary,
+                        activeTrackColor = primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("slider_radio_volume"),
+                )
+                Text("${(state.radioVolume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
+            }
+        }
+
+        OutlinedButton(
+            onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+            border = BorderStroke(1.dp, primary),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_pick_local_audio"),
+        ) {
+            Icon(Icons.Filled.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("CARGAR PISTAS DE AUDIO LOCALES (SAF)", style = MaterialTheme.typography.labelSmall)
+        }
+
+        if (state.localTracks.isNotEmpty()) {
+            Text("PISTAS LOCALES (${state.localTracks.size})", style = MaterialTheme.typography.titleSmall, color = primary)
+            state.localTracks.forEach { track ->
+                val selected = state.isLocalAudioMode && track.id == state.activeLocalTrackId
+                Surface(
+                    onClick = { onPlayLocalTrack(track) },
+                    color = if (selected) palette.preset.soft else Color(0xFF040704),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (selected) primary else MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = (if (selected) "▶ " else "♪ ") + track.title.uppercase(),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(track.sizeLabel, style = MaterialTheme.typography.labelSmall, color = palette.preset.mid)
+                    }
+                }
+            }
+        }
+
+        Text("ESTACIONES SINTETIZADAS", style = MaterialTheme.typography.titleSmall, color = primary)
+
+        state.stations.forEach { station ->
+            val selected = !state.isLocalAudioMode && station.id == state.activeStationId
+            Surface(
+                onClick = { onSelectStation(station) },
+                color = if (selected) palette.preset.soft else Color(0xFF040704),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (selected) primary else MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("radio_station_${station.id}"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = (if (selected) "▶ " else "") + station.name.uppercase(),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = primary,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = station.genre,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.preset.mid,
+                        )
+                    }
+                    Text(
+                        text = station.freq,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.preset.bright,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}
