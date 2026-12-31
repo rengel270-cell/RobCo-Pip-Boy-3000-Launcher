@@ -52,6 +52,8 @@ fun SysScreen(
     onToggleMetricUnits: () -> Unit,
     onToggleFlicker: () -> Unit,
     onToggleHaptics: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onToggleAmoledSleepGuard: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
     onOpenDeefitBridge: () -> Unit,
     onFactoryReset: () -> Unit,
@@ -151,6 +153,8 @@ fun SysScreen(
         PipPanelBox {
             Text("PREFERENCIAS DE TERMINAL", style = MaterialTheme.typography.titleSmall, color = primary)
             Spacer(Modifier.height(6.dp))
+            ToggleRow("MODO NOCTURNO (ATENUAR VERDE)", s.nightModeEnabled, onToggleNightMode, "switch_night_mode")
+            ToggleRow("EVITAR PANTALLA ENCENDIDA", s.amoledSleepGuardEnabled, onToggleAmoledSleepGuard, "switch_amoled_sleep")
             ToggleRow("RELOJ FORMATO 24H", s.use24HourClock, onToggle24H, "switch_24h")
             ToggleRow(
                 label = if (s.useMetricUnits) "UNIDADES: MÉTRICAS (KM)" else "UNIDADES: IMPERIALES (MI)",
@@ -210,7 +214,7 @@ fun SysScreen(
         Text(
             text = "ROBCO INDUSTRIES UNIFIED OPERATING SYSTEM // PIP-OS v3.00",
             style = MaterialTheme.typography.labelSmall,
-            color = palette.preset.mid,
+            color = palette.mid,
             modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
         )
     }
@@ -232,7 +236,7 @@ private fun SliderRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.preset.bright)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.bright)
             Text(valueText, style = MaterialTheme.typography.labelSmall, color = primary)
         }
         Slider(
@@ -265,7 +269,7 @@ private fun ToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.preset.bright)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.bright)
         Switch(
             checked = checked,
             onCheckedChange = { onCheckedChange() },

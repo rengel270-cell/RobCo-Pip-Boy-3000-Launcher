@@ -72,8 +72,8 @@ enum class VaultMood(
 }
 
 enum class MapVisualStyle(val label: String) {
-    PIPBOY("Estilo Pip-Boy"),
-    STYLE_76("Estilo 76"),
+    FALLOUT_76("FALLOUT 76"),
+    FALLOUT_3("FALLOUT 3"),
 }
 
 data class SpecialAttr(
@@ -117,8 +117,19 @@ data class LocalFileEntry(
 data class LocalAudioTrack(
     val id: String,
     val title: String,
+    val artist: String = "ARCHIVO LOCAL",
+    val folderName: String = "LOCAL",
+    val folderPath: String = "LOCAL",
+    val durationMs: Long = 0L,
+    val extension: String = "AUDIO",
     val sizeLabel: String,
     val uriString: String,
+)
+
+data class MusicFolder(
+    val path: String,
+    val name: String,
+    val trackCount: Int,
 )
 
 data class QuestItem(
@@ -166,6 +177,8 @@ data class PipSettings(
     val useMetricUnits: Boolean = true,
     val crtFlickerEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    val nightModeEnabled: Boolean = false,
+    val amoledSleepGuardEnabled: Boolean = true,
     val stepGoal: Int = 8000,
 )
 
@@ -174,14 +187,18 @@ data class TelemetryState(
     val spo2: Int = 98,
     val systolic: Int = 118,
     val diastolic: Int = 76,
-    val hp: Int = 94,
-    val rads: Int = 4,
-    val hydration: Int = 86,
-    val steps: Int = 1420,
+    val phoneSteps: Int = 0,
+    val watchSteps: Int? = null,
+    val watchKcal: Int? = null,
+    val watchDistanceKm: Float? = null,
+    val watchBatteryPct: Int? = null,
     val batteryPct: Int = 85,
     val batteryTempC: Float = 31.4f,
     val batteryVoltageMv: Int = 4120,
     val isCharging: Boolean = false,
+    val weatherTempC: Float? = null,
+    val weatherStatus: String = "TEMPLADO",
+    val weatherSource: String = "LOCAL",
     val accelX: Float = 0f,
     val accelY: Float = 0f,
     val accelZ: Float = 9.81f,
@@ -190,7 +207,10 @@ data class TelemetryState(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val gpsAccuracyM: Float? = null,
-)
+) {
+    val activeSteps: Int
+        get() = maxOf(phoneSteps, watchSteps ?: 0)
+}
 
 data class PipUiState(
     val activeTab: MainTab = MainTab.STAT,
@@ -208,6 +228,7 @@ data class PipUiState(
     val secondsText: String = "00",
     val amPmText: String = "24H",
     val dateText: String = "30.12.2026",
+    val fullDateText: String = "MIÉRCOLES, 30 DIC 2026",
     val statusBanner: String = "SYS // Launcher Pip-Boy 3000 AMOLED listo.",
     val isHardwareTorchOn: Boolean = false,
     val isScreenTorchActive: Boolean = false,
@@ -226,14 +247,19 @@ data class PipUiState(
     val screenBrightness: Float = -1f,
     val mediaVolume: Float = 0.65f,
     val galleryItems: List<GalleryItem> = defaultGalleryItems(),
+    val devicePhotos: List<GalleryItem> = emptyList(),
+    val hasMediaImagesPermission: Boolean = false,
+    val hasMediaAudioPermission: Boolean = false,
     val localFiles: List<LocalFileEntry> = emptyList(),
     val selectedGalleryItem: GalleryItem? = null,
     val galleryCrtFilterOn: Boolean = true,
     val quests: List<QuestItem> = defaultQuests(),
     val notes: List<HoloNote> = defaultNotes(),
     val logs: List<LogEntry> = emptyList(),
-    val mapStyle: MapVisualStyle = MapVisualStyle.PIPBOY,
+    val mapStyle: MapVisualStyle = MapVisualStyle.FALLOUT_3,
     val mapZoom: Float = 1.0f,
+    val mapWebZoom: Int = 14,
+    val preferWebMap: Boolean = true,
     val mapPanX: Float = 0f,
     val mapPanY: Float = 0f,
     val waypoints: List<MapWaypoint> = defaultWaypoints(),
@@ -244,15 +270,22 @@ data class PipUiState(
     val deefitLastSyncTime: String? = null,
     val deefitLastMessage: String = "ESPERANDO DEEFIT PRO...",
     val hudNotificationCount: Int = 0,
+    val isNotificationCenterOpen: Boolean = false,
     val watchStepsText: String = "--",
     val watchHeartRateText: String = "--",
+    val watchBatteryText: String = "--%",
     val notifications: List<InterceptedNotification> = emptyList(),
     val stations: List<RadioStation> = defaultStations(),
     val activeStationId: String = "galaxia",
     val localTracks: List<LocalAudioTrack> = emptyList(),
+    val musicFolders: List<MusicFolder> = emptyList(),
+    val selectedMusicFolders: Set<String> = emptySet(),
+    val savedSafFolderUris: Set<String> = emptySet(),
     val activeLocalTrackId: String? = null,
     val isLocalAudioMode: Boolean = false,
     val isRadioPlaying: Boolean = false,
+    val audioPositionMs: Long = 0L,
+    val audioDurationMs: Long = 0L,
     val radioVolume: Float = 0.65f,
     val stopwatchRunning: Boolean = false,
     val stopwatchMillis: Long = 0L,

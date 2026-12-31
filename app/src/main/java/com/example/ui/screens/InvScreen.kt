@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,12 +29,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -90,6 +95,8 @@ fun InvScreen(
     onTogglePinApp: (String) -> Unit,
     onLaunchApp: (String, String) -> Unit,
     onOpenGalleryItem: (GalleryItem) -> Unit,
+    onRefreshGalleryPhotos: () -> Unit,
+    onOpenSystemGallery: () -> Unit,
     onAddPickedPhoto: (String) -> Unit,
     onAddLocalFiles: (List<Uri>) -> Unit,
     onOpenLocalFile: (LocalFileEntry) -> Unit,
@@ -105,6 +112,9 @@ fun InvScreen(
     onOpenDialer: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onToggleAmoledSleepGuard: () -> Unit,
+    onPermissionsUpdated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -143,9 +153,10 @@ fun InvScreen(
                     onLaunchApp = onLaunchApp,
                 )
                 InvSubTab.GALERIA -> InvGalleryAndFilesContent(
-                    items = state.galleryItems,
-                    localFiles = state.localFiles,
+                    state = state,
                     onOpenItem = onOpenGalleryItem,
+                    onRefreshPhotos = onRefreshGalleryPhotos,
+                    onOpenSystemGallery = onOpenSystemGallery,
                     onPickPhoto = {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -155,6 +166,7 @@ fun InvScreen(
                         filePickerLauncher.launch(arrayOf("*/*"))
                     },
                     onOpenLocalFile = onOpenLocalFile,
+                    onPermissionsUpdated = onPermissionsUpdated,
                 )
                 InvSubTab.EQUIPO -> InvGearContent(
                     state = state,
@@ -170,6 +182,8 @@ fun InvScreen(
                     onOpenDialer = onOpenDialer,
                     onOpenSettings = onOpenSettings,
                     onOpenHomeLauncherSettings = onOpenHomeLauncherSettings,
+                    onToggleNightMode = onToggleNightMode,
+                    onToggleAmoledSleepGuard = onToggleAmoledSleepGuard,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -199,7 +213,7 @@ private fun InvAppsContent(
             onValueChange = onSearchQueryChange,
             singleLine = true,
             placeholder = {
-                Text("BUSCAR PROGRAMA (${state.installedApps.size})...", style = MaterialTheme.typography.labelMedium, color = palette.preset.mid)
+                Text("BUSCAR PROGRAMA (${state.installedApps.size})...", style = MaterialTheme.typography.labelMedium, color = palette.mid)
             },
             leadingIcon = {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = primary, modifier = Modifier.size(18.dp))
@@ -235,7 +249,7 @@ private fun InvAppsContent(
     ) {
         Surface(
             onClick = onToggleOnlyPinned,
-            color = if (state.onlyPinnedApps) primary else palette.preset.soft,
+            color = if (state.onlyPinnedApps) primary else palette.soft,
             contentColor = if (state.onlyPinnedApps) Color.Black else primary,
             shape = RoundedCornerShape(6.dp),
             border = BorderStroke(1.dp, primary),
@@ -258,7 +272,7 @@ private fun InvAppsContent(
         Text(
             text = "${state.installedApps.count { it.isPinned }} FIJADAS",
             style = MaterialTheme.typography.labelSmall,
-            color = palette.preset.mid,
+            color = palette.mid,
         )
     }
 
@@ -282,7 +296,7 @@ private fun InvAppsContent(
                     "NO SE ENCONTRARON APLICACIONES COINCIDENTES."
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = palette.preset.mid,
+                color = palette.mid,
             )
         }
     } else {
@@ -309,7 +323,7 @@ private fun InvAppsContent(
                         Text(
                             text = app.packageName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.preset.mid,
+                            color = palette.mid,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -346,15 +360,64 @@ private fun InvAppsContent(
 
 @Composable
 private fun InvGalleryAndFilesContent(
-    items: List<GalleryItem>,
-    localFiles: List<LocalFileEntry>,
+    state: PipUiState,
     onOpenItem: (GalleryItem) -> Unit,
+    onRefreshPhotos: () -> Unit,
+    onOpenSystemGallery: () -> Unit,
     onPickPhoto: () -> Unit,
     onPickFiles: () -> Unit,
     onOpenLocalFile: (LocalFileEntry) -> Unit,
+    onPermissionsUpdated: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
+
+    val imagesPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        onPermissionsUpdated()
+    }
+
+    val requestImagesPermission = {
+        val perms = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+            )
+            else -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            )
+        }
+        imagesPermissionLauncher.launch(perms)
+    }
+
+    if (!state.hasMediaImagesPermission) {
+        PipPanelBox(highlighted = true) {
+            Text("GALERÍA REAL DEL DISPOSITIVO", style = MaterialTheme.typography.titleSmall, color = primary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Concede acceso a las imágenes para mostrar tus fotos reales aquí en formato Pip-Boy o usa el Photo Picker.",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mid,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = requestImagesPermission,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_grant_gallery_permission"),
+            ) {
+                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("VER FOTOS DEL TELÉFONO", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -388,11 +451,48 @@ private fun InvGalleryAndFilesContent(
         }
     }
 
-    if (localFiles.isNotEmpty()) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = onOpenSystemGallery,
+            border = BorderStroke(1.dp, primary),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("btn_open_system_gallery"),
+        ) {
+            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("ABRIR GALERÍA DEL SISTEMA", style = MaterialTheme.typography.labelSmall)
+        }
+
+        Surface(
+            onClick = {
+                if (state.hasMediaImagesPermission) onRefreshPhotos() else requestImagesPermission()
+            },
+            color = palette.soft,
+            contentColor = primary,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("btn_refresh_device_gallery"),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Actualizar fotos", modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+
+    if (state.localFiles.isNotEmpty()) {
         PipPanelBox(highlighted = true) {
-            Text("EXPLORADOR DE ARCHIVOS LOCALES (${localFiles.size})", style = MaterialTheme.typography.titleSmall, color = primary)
+            Text("EXPLORADOR DE ARCHIVOS LOCALES (${state.localFiles.size})", style = MaterialTheme.typography.titleSmall, color = primary)
             Spacer(Modifier.height(6.dp))
-            localFiles.forEach { file ->
+            state.localFiles.forEach { file ->
                 Surface(
                     onClick = { onOpenLocalFile(file) },
                     color = Color.Black,
@@ -420,12 +520,12 @@ private fun InvGalleryAndFilesContent(
                             Text(
                                 text = "${file.mimeType} · ${file.sizeLabel}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.preset.mid,
+                                color = palette.mid,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text("[ABRIR]", style = MaterialTheme.typography.labelSmall, color = palette.preset.bright)
+                        Text("[ABRIR]", style = MaterialTheme.typography.labelSmall, color = palette.bright)
                     }
                 }
             }
@@ -445,7 +545,63 @@ private fun InvGalleryAndFilesContent(
         )
     }
 
-    items.forEach { item ->
+    if (state.devicePhotos.isNotEmpty()) {
+        Text(
+            text = "FOTOS DEL TELÉFONO (${state.devicePhotos.size})",
+            style = MaterialTheme.typography.titleSmall,
+            color = primary,
+        )
+        // Safe non-nested 3-column grid using chunked rows inside verticalScroll
+        val rows = remember(state.devicePhotos) { state.devicePhotos.chunked(3) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    rowItems.forEach { item ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF040704))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                                .clickable { onOpenItem(item) }
+                                .testTag("device_photo_${item.id}"),
+                        ) {
+                            AsyncImage(
+                                model = item.contentUri,
+                                contentDescription = item.title,
+                                colorFilter = if (state.galleryCrtFilterOn) crtTint else null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    repeat(3 - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    } else if (state.hasMediaImagesPermission) {
+        PipPanelBox {
+            Text(
+                text = "NO SE ENCONTRARON FOTOS EN MEDIASTORE. PUEDES IMPORTAR CON PHOTO PICKER O ABRIR LA GALERÍA DEL SISTEMA.",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mid,
+            )
+        }
+    }
+
+    Text(
+        text = "ARCHIVOS HOLOGRÁFICOS ROBCO",
+        style = MaterialTheme.typography.titleSmall,
+        color = primary,
+    )
+
+    state.galleryItems.forEach { item ->
         val previewPainter = if (LocalInspectionMode.current && item.drawableRes != null) {
             painterResource(item.drawableRes)
         } else {
@@ -495,7 +651,7 @@ private fun InvGalleryAndFilesContent(
                     Text(
                         text = "[VER]",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.bright,
+                        color = palette.bright,
                     )
                 }
             }
@@ -518,6 +674,8 @@ private fun InvGearContent(
     onOpenDialer: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onToggleAmoledSleepGuard: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
@@ -556,6 +714,55 @@ private fun InvGearContent(
                 Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("BLUETOOTH", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Button(
+                onClick = onToggleNightMode,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (state.settings.nightModeEnabled) primary else palette.soft,
+                    contentColor = if (state.settings.nightModeEnabled) Color.Black else primary,
+                ),
+                border = BorderStroke(1.dp, primary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("btn_quick_night_mode"),
+            ) {
+                Icon(Icons.Filled.DarkMode, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.settings.nightModeEnabled) "NOCHE: ON" else "NOCHE: OFF",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+
+            Button(
+                onClick = onToggleAmoledSleepGuard,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (state.settings.amoledSleepGuardEnabled) primary else palette.soft,
+                    contentColor = if (state.settings.amoledSleepGuardEnabled) Color.Black else primary,
+                ),
+                border = BorderStroke(1.dp, primary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("btn_quick_sleep_guard"),
+            ) {
+                Icon(Icons.Filled.BatterySaver, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.settings.amoledSleepGuardEnabled) "AHORRO: ON" else "SIEMPRE ON",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
             }
         }
 
@@ -618,7 +825,7 @@ private fun InvGearContent(
             Button(
                 onClick = onToggleTorch,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.isHardwareTorchOn) primary else palette.preset.soft,
+                    containerColor = if (state.isHardwareTorchOn) primary else palette.soft,
                     contentColor = if (state.isHardwareTorchOn) Color.Black else primary,
                 ),
                 border = BorderStroke(1.dp, primary),

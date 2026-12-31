@@ -18,6 +18,7 @@ import com.example.data.MainTab
 import com.example.data.MapSubTab
 import com.example.data.MapVisualStyle
 import com.example.data.MapWaypoint
+import com.example.data.MusicFolder
 import com.example.data.PipPreferencesRepository
 import com.example.data.PipSettings
 import com.example.data.PipUiState
@@ -30,6 +31,7 @@ import com.example.data.defaultSpecialAttrs
 import com.example.system.DeviceHardwareController
 import com.example.system.PipRadioEngine
 import com.example.system.PpgCameraScanner
+import com.example.system.WeatherService
 import com.example.ui.theme.PhosphorPreset
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,6 +66,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var pinnedPackages: Set<String> = emptySet()
     private var ppgJob: Job? = null
     private var stopwatchJob: Job? = null
+    private var audioProgressJob: Job? = null
+    private var weatherJob: Job? = null
+    private var lastWeatherFetchMs: Long = 0L
+    private var lastWeatherHadGps: Boolean = false
+    private var hasRestoredPersistedMapsAndMusic: Boolean = false
 
     init {
         observePersistedState()
@@ -72,6 +79,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         startHardwareSensors()
         refreshPermissionFlags()
         refreshInstalledApps()
+        fetchWeatherIfNeeded(force = true)
         appendLog("Núcleo ROBCO PIP-OS v3.00 inicializado.")
     }
 
@@ -85,6 +93,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val updatedPerks = defaultPerks().map { perk ->
                     perk.copy(active = snap.activePerkIds.contains(perk.id))
                 }
+                val isFirstRestore = !hasRestoredPersistedMapsAndMusic
+                hasRestoredPersistedMapsAndMusic = true
+
                 _uiState.update { state ->
                     state.copy(
                         settings = snap.settings,
@@ -93,9 +104,41 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         waypoints = snap.waypoints,
                         specialAttrs = updatedSpecial,
                         perks = updatedPerks,
+                        mapStyle = if (isFirstRestore) snap.mapStyle else state.mapStyle,
+                        mapZoom = if (isFirstRestore) snap.mapZoom else state.mapZoom,
+                        mapWebZoom = if (isFirstRestore) snap.mapWebZoom else state.mapWebZoom,
+                        preferWebMap = if (isFirstRestore) snap.preferWebMap else state.preferWebMap,
+                        selectedMusicFolders = if (isFirstRestore) snap.selectedMusicFolders else state.selectedMusicFolders,
+                        savedSafFolderUris = if (isFirstRestore) snap.savedSafFolderUris else state.savedSafFolderUris,
                     )
                 }
+                if (isFirstRestore && snap.savedSafFolderUris.isNotEmpty()) {
+                    restoreSavedSafFolders(snap.savedSafFolderUris)
+                }
                 refreshInstalledApps()
+            }
+        }
+    }
+
+    private fun restoreSavedSafFolders(uriStrings: Set<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = mutableListOf<LocalAudioTrack>()
+            uriStrings.forEach { raw ->
+                runCatching {
+                    val (_, tracks) = hardware.querySafAudioFolder(Uri.parse(raw))
+                    loaded += tracks
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _uiState.update { state ->
+                        val merged = (loaded + state.localTracks).distinctBy { it.uriString }
+                        state.copy(
+                            localTracks = merged,
+                            musicFolders = buildMusicFolders(merged),
+                        )
+                    }
+                }
             }
         }
     }
@@ -114,12 +157,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         hudNotificationCount = bridge.notificationCount,
                         watchStepsText = bridge.stepsText,
                         watchHeartRateText = bridge.heartRateText,
+                        watchBatteryText = bridge.watchBatteryText,
                         notifications = bridge.recentNotifications,
                         lastDeefitAlertTimestampMs = if (isNewSync) nowMs else state.lastDeefitAlertTimestampMs,
                         telemetry = state.telemetry.copy(
                             bpm = bridge.syncedBpm ?: state.telemetry.bpm,
                             spo2 = bridge.syncedSpo2 ?: state.telemetry.spo2,
-                            steps = bridge.syncedSteps ?: state.telemetry.steps,
+                            watchSteps = bridge.syncedSteps ?: state.telemetry.watchSteps,
+                            watchKcal = bridge.syncedKcal ?: state.telemetry.watchKcal,
+                            watchDistanceKm = bridge.syncedDistanceKm ?: state.telemetry.watchDistanceKm,
+                            watchBatteryPct = bridge.syncedWatchBatteryPct ?: state.telemetry.watchBatteryPct,
                             systolic = bridge.syncedSystolic ?: state.telemetry.systolic,
                             diastolic = bridge.syncedDiastolic ?: state.telemetry.diastolic,
                         ),
@@ -130,6 +177,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun startClockAndTelemetryLoop() {
+        val esLocale = Locale("es", "ES")
         viewModelScope.launch {
             while (isActive) {
                 val now = Date()
@@ -140,6 +188,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val seconds = SimpleDateFormat("ss", Locale.getDefault()).format(now)
                 val amPm = if (use24) "24H" else SimpleDateFormat("a", Locale.US).format(now).uppercase()
                 val dateStr = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(now)
+                val fullDateStr = SimpleDateFormat("EEEE, dd MMMM yyyy", esLocale)
+                    .format(now)
+                    .uppercase(esLocale)
                 val battery = hardware.readBattery()
                 val listenerEnabled = hardware.isNotificationListenerEnabled()
                 val wifiLabel = hardware.getWifiStatusLabel()
@@ -147,12 +198,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
                 val nowMs = System.currentTimeMillis()
                 _uiState.update { state ->
+                    val fallbackStatus = if (!online && state.telemetry.weatherTempC == null) {
+                        "SIN RED"
+                    } else {
+                        state.telemetry.weatherStatus
+                    }
                     state.copy(
                         hoursText = hours,
                         minutesText = minutes,
                         secondsText = seconds,
                         amPmText = amPm,
                         dateText = dateStr,
+                        fullDateText = fullDateStr,
                         wifiStatusLabel = wifiLabel,
                         isOnline = online,
                         isDeefitBridgeEnabled = listenerEnabled || WatchBridge.state.value.connected,
@@ -161,10 +218,45 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                             batteryTempC = battery.tempC,
                             batteryVoltageMv = battery.voltageMv,
                             isCharging = battery.isCharging,
+                            weatherStatus = fallbackStatus,
                         ),
                     ).withSyncedAutoMood(nowMs)
                 }
+                if (online && (nowMs - lastWeatherFetchMs >= 15 * 60_000L || _uiState.value.telemetry.weatherTempC == null)) {
+                    fetchWeatherIfNeeded()
+                }
                 delay(1000L)
+            }
+        }
+    }
+
+    fun fetchWeatherIfNeeded(force: Boolean = false) {
+        if (!hardware.isNetworkOnline()) return
+        val nowMs = System.currentTimeMillis()
+        val t = _uiState.value.telemetry
+        val hasGps = t.latitude != null && t.longitude != null
+        val gpsUpgrade = hasGps && !lastWeatherHadGps
+        if (!force && !gpsUpgrade && (nowMs - lastWeatherFetchMs < 5 * 60_000L) && t.weatherTempC != null) {
+            return
+        }
+        if (weatherJob?.isActive == true && !force) return
+
+        val lat = t.latitude ?: 8.1222
+        val lon = t.longitude ?: -63.5497
+        weatherJob = viewModelScope.launch {
+            val snap = WeatherService.fetchLiveWeather(lat, lon)
+            if (snap != null) {
+                lastWeatherFetchMs = System.currentTimeMillis()
+                lastWeatherHadGps = hasGps
+                _uiState.update { state ->
+                    state.copy(
+                        telemetry = state.telemetry.copy(
+                            weatherTempC = snap.tempC,
+                            weatherStatus = snap.status,
+                            weatherSource = snap.source,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -173,13 +265,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         hardware.startSensors(
             onAccelerometer = { x, y, z, stepped ->
                 _uiState.update { state ->
-                    val newSteps = if (stepped) state.telemetry.steps + 1 else state.telemetry.steps
+                    val newPhoneSteps = if (stepped) state.telemetry.phoneSteps + 1 else state.telemetry.phoneSteps
                     state.copy(
                         telemetry = state.telemetry.copy(
                             accelX = x,
                             accelY = y,
                             accelZ = z,
-                            steps = newSteps,
+                            phoneSteps = newPhoneSteps,
                         ),
                     ).let { updated ->
                         if (stepped) updated.withSyncedAutoMood() else updated
@@ -190,7 +282,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { state ->
                     state.copy(
                         telemetry = state.telemetry.copy(
-                            steps = state.telemetry.steps + delta,
+                            phoneSteps = state.telemetry.phoneSteps + delta,
                         ),
                     ).withSyncedAutoMood()
                 }
@@ -212,14 +304,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val locGranted = hardware.hasLocationPermission()
         val camGranted = hardware.hasCameraPermission()
         val actGranted = hardware.hasActivityRecognitionPermission()
+        val imgGranted = hardware.hasMediaImagesPermission()
+        val audGranted = hardware.hasMediaAudioPermission()
         val listenerEnabled = hardware.isNotificationListenerEnabled()
         val prevActGranted = _uiState.value.hasActivityRecognitionPermission
+        val prevImgGranted = _uiState.value.hasMediaImagesPermission
+        val prevAudGranted = _uiState.value.hasMediaAudioPermission
 
         _uiState.update {
             it.copy(
                 hasLocationPermission = locGranted,
                 hasCameraPermission = camGranted,
                 hasActivityRecognitionPermission = actGranted,
+                hasMediaImagesPermission = imgGranted,
+                hasMediaAudioPermission = audGranted,
                 isDeefitBridgeEnabled = listenerEnabled || WatchBridge.state.value.connected,
             )
         }
@@ -227,8 +325,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             startHardwareSensors()
             setStatus("STAT // Sensor de pasos físico activado.")
         }
+        if (imgGranted && (!prevImgGranted || _uiState.value.devicePhotos.isEmpty())) {
+            refreshDeviceGalleryPhotos()
+        }
+        if (audGranted && (!prevAudGranted || _uiState.value.localTracks.isEmpty())) {
+            scanDeviceMusic()
+        }
         if (locGranted) {
             hardware.startLocationUpdates { loc ->
+                val firstFix = !lastWeatherHadGps
                 _uiState.update { state ->
                     state.copy(
                         telemetry = state.telemetry.copy(
@@ -237,6 +342,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                             gpsAccuracyM = loc.accuracy,
                         ),
                     )
+                }
+                if (firstFix) {
+                    fetchWeatherIfNeeded(force = true)
                 }
             }
         }
@@ -274,15 +382,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     ): VaultMood {
         val t = state.telemetry
         if (t.isCharging) return VaultMood.CARGANDO
-        if (t.hp <= 25 || t.rads >= 45) return VaultMood.HERIDO_CRITICO
-        if (t.batteryPct <= 18) return VaultMood.CANSADO
-        if (t.rads >= 22 || t.hp <= 45) return VaultMood.ALERTA
-        if (state.lastTreatmentTimestampMs > 0L && (nowMs - state.lastTreatmentTimestampMs) in 0L until 12_000L) {
-            return VaultMood.CURACION_STIMPAK
-        }
-        if (state.lastHydrateTimestampMs > 0L && (nowMs - state.lastHydrateTimestampMs) in 0L until 12_000L) {
-            return VaultMood.FESTEJO_NUKA
-        }
+        if (t.batteryPct <= 12 || t.spo2 in 1..90) return VaultMood.HERIDO_CRITICO
+        if (t.batteryPct <= 22) return VaultMood.CANSADO
+        if (t.batteryTempC >= 42f || t.bpm >= 145) return VaultMood.ALERTA
         if (state.isPpgMeasuring) return VaultMood.MEDICO
         if (t.bpm >= 110) return VaultMood.CARDIO_CORRER
         if (state.lastDeefitAlertTimestampMs > 0L && (nowMs - state.lastDeefitAlertTimestampMs) in 0L until 18_000L) {
@@ -313,8 +415,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 state.statSubTab == StatSubTab.VITALS -> VaultMood.MEDICO
                 state.statSubTab == StatSubTab.SPECIAL -> VaultMood.FUERZA
                 state.statSubTab == StatSubTab.PERKS -> VaultMood.FORTUNA_CHAPAS
-                t.steps >= state.settings.stepGoal -> VaultMood.VICTORIA
-                t.hp >= 95 && t.rads <= 5 -> VaultMood.FELIZ_THUMBS_UP
+                t.activeSteps >= state.settings.stepGoal -> VaultMood.VICTORIA
+                t.batteryPct >= 60 && t.bpm in 55..95 -> VaultMood.FELIZ_THUMBS_UP
                 else -> VaultMood.NORMAL
             }
         }
@@ -343,6 +445,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun selectInvSubTab(sub: InvSubTab) {
         haptic()
         _uiState.update { it.copy(invSubTab = sub).withSyncedAutoMood() }
+        if (sub == InvSubTab.GALERIA && hardware.hasMediaImagesPermission() && _uiState.value.devicePhotos.isEmpty()) {
+            refreshDeviceGalleryPhotos()
+        }
     }
 
     fun selectDataSubTab(sub: DataSubTab) {
@@ -353,6 +458,62 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun selectMapSubTab(sub: MapSubTab) {
         haptic()
         _uiState.update { it.copy(mapSubTab = sub).withSyncedAutoMood() }
+    }
+
+    fun navigateToAppDrawer() {
+        haptic()
+        _uiState.update {
+            it.copy(activeTab = MainTab.INV, invSubTab = InvSubTab.APPS).withSyncedAutoMood()
+        }
+        setStatus("INV // Cajón de apps abierto para fijar favoritas.")
+    }
+
+    fun onHomeButtonPressed() {
+        _uiState.update {
+            it.copy(
+                isNotificationCenterOpen = false,
+                selectedGalleryItem = null,
+                isScreenTorchActive = false,
+                activeTab = MainTab.STAT,
+                statSubTab = StatSubTab.STATUS,
+            ).withSyncedAutoMood()
+        }
+    }
+
+    // Notification Center
+    fun openNotificationCenter() {
+        haptic()
+        _uiState.update { it.copy(isNotificationCenterOpen = true) }
+    }
+
+    fun closeNotificationCenter() {
+        haptic()
+        _uiState.update { it.copy(isNotificationCenterOpen = false) }
+    }
+
+    fun clearAllNotifications() {
+        haptic()
+        WatchBridge.clearNotifications()
+        setStatus("BRIDGE // Notificaciones limpiadas.")
+    }
+
+    fun dismissNotification(id: String) {
+        haptic()
+        WatchBridge.removeNotification(id)
+    }
+
+    fun openNotificationSourceApp(appPackage: String, title: String) {
+        haptic()
+        val ok = hardware.launchApp(appPackage)
+        if (ok) {
+            _uiState.update { it.copy(isNotificationCenterOpen = false) }
+            setStatus("BRIDGE // Abriendo app origen: $title...")
+        } else if (appPackage.contains("deefit", ignoreCase = true) || appPackage.contains("qifit", ignoreCase = true)) {
+            _uiState.update { it.copy(isNotificationCenterOpen = false) }
+            openDeefitProApp()
+        } else {
+            setStatus("BRIDGE // No se pudo abrir $appPackage directamente.")
+        }
     }
 
     // STAT & VaultMood actions
@@ -397,46 +558,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun applyStimpak() {
-        haptic()
-        val nowMs = System.currentTimeMillis()
-        _uiState.update { state ->
-            val nextHp = (state.telemetry.hp + 15).coerceAtMost(100)
-            state.copy(
-                lastTreatmentTimestampMs = nowMs,
-                telemetry = state.telemetry.copy(hp = nextHp),
-            ).withSyncedAutoMood(nowMs)
-        }
-        setStatus("STAT // Stimpak aplicado. Salud restaurada.")
-    }
-
-    fun applyRadAway() {
-        haptic()
-        val nowMs = System.currentTimeMillis()
-        _uiState.update { state ->
-            val nextRads = (state.telemetry.rads - 3).coerceAtLeast(0)
-            state.copy(
-                lastTreatmentTimestampMs = nowMs,
-                telemetry = state.telemetry.copy(rads = nextRads),
-            ).withSyncedAutoMood(nowMs)
-        }
-        setStatus("STAT // RadAway administrado. RADs reducidos.")
-    }
-
-    fun hydrateCharacter() {
-        haptic()
-        val nowMs = System.currentTimeMillis()
-        _uiState.update { state ->
-            val nextHyd = (state.telemetry.hydration + 14).coerceAtMost(100)
-            val nextRads = (state.telemetry.rads + 1).coerceAtMost(99)
-            state.copy(
-                lastHydrateTimestampMs = nowMs,
-                telemetry = state.telemetry.copy(hydration = nextHyd, rads = nextRads),
-            ).withSyncedAutoMood(nowMs)
-        }
-        setStatus("STAT // Agua purificada consumida (+14% hidratación).")
-    }
-
     fun startPulseMeasurement(useOpticalCamera: Boolean = false) {
         if (_uiState.value.isPpgMeasuring) return
         haptic()
@@ -469,7 +590,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         _uiState.update { it.copy(ppgProgress = prog) }
                     },
                 )
-                val source = if (result.opticalSignalDetected) "ÓPTICO PPG" else "SIMULACIÓN LIMPIA"
+                val source = if (result.opticalSignalDetected) "ÓPTICO PPG" else "ESTIMACIÓN SENSORIAL"
                 _uiState.update { state ->
                     state.copy(
                         isPpgMeasuring = false,
@@ -654,9 +775,42 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Gallery & Local SAF Files
+    fun refreshDeviceGalleryPhotos() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val granted = hardware.hasMediaImagesPermission()
+            val photos = if (granted) hardware.queryDeviceGalleryPhotos() else emptyList()
+            withContext(Dispatchers.Main) {
+                _uiState.update { state ->
+                    state.copy(
+                        hasMediaImagesPermission = granted,
+                        devicePhotos = photos,
+                    )
+                }
+                if (granted) {
+                    setStatus("INV // Galería sincronizada: ${photos.size} foto(s) del dispositivo.")
+                }
+            }
+        }
+    }
+
+    fun openSystemGallery() {
+        haptic()
+        val ok = hardware.openSystemGalleryApp()
+        setStatus(if (ok) "INV // Abriendo galería del sistema..." else "INV // No se encontró visor de galería.")
+    }
+
     fun openGalleryItem(item: GalleryItem) {
         haptic()
         _uiState.update { it.copy(selectedGalleryItem = item) }
+    }
+
+    fun openGalleryItemExternally(item: GalleryItem) {
+        val uri = item.contentUri ?: return
+        haptic()
+        val ok = hardware.openUriExternally(uri, "image/*")
+        if (!ok) {
+            setStatus("INV // No se pudo abrir en app externa.")
+        }
     }
 
     fun closeGalleryModal() {
@@ -680,11 +834,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
         _uiState.update { state ->
             state.copy(
+                devicePhotos = listOf(newItem) + state.devicePhotos,
                 galleryItems = listOf(newItem) + state.galleryItems,
                 selectedGalleryItem = newItem,
             )
         }
-        setStatus("INV // Imagen importada sin permisos invasivos.")
+        setStatus("INV // Foto añadida desde Photo Picker.")
     }
 
     fun addLocalFiles(uris: List<Uri>) {
@@ -797,21 +952,39 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repo.saveNotes(updated) }
     }
 
-    // MAP controls
-    fun toggleMapStyle() {
+    // MAP controls (persisted in DataStore)
+    fun selectMapStyle(style: MapVisualStyle) {
         haptic()
-        val next = if (_uiState.value.mapStyle == MapVisualStyle.PIPBOY) {
-            MapVisualStyle.STYLE_76
+        _uiState.update { it.copy(mapStyle = style) }
+        persistMapPrefs()
+        setStatus("MAP // Modo visual ${style.label} activado.")
+    }
+
+    fun toggleMapStyle() {
+        val next = if (_uiState.value.mapStyle == MapVisualStyle.FALLOUT_3) {
+            MapVisualStyle.FALLOUT_76
         } else {
-            MapVisualStyle.PIPBOY
+            MapVisualStyle.FALLOUT_3
         }
-        _uiState.update { it.copy(mapStyle = next) }
-        setStatus("MAP // ${next.label} activado.")
+        selectMapStyle(next)
+    }
+
+    fun togglePreferWebMap() {
+        haptic()
+        _uiState.update { it.copy(preferWebMap = !it.preferWebMap) }
+        persistMapPrefs()
+    }
+
+    fun adjustWebMapZoom(delta: Int) {
+        haptic()
+        _uiState.update { it.copy(mapWebZoom = (it.mapWebZoom + delta).coerceIn(3, 18)) }
+        persistMapPrefs()
     }
 
     fun adjustMapZoom(delta: Float) {
         haptic()
-        _uiState.update { it.copy(mapZoom = (it.mapZoom + delta).coerceIn(0.7f, 2.4f)) }
+        _uiState.update { it.copy(mapZoom = (it.mapZoom + delta).coerceIn(0.5f, 2.6f)) }
+        persistMapPrefs()
     }
 
     fun panMap(dx: Float, dy: Float) {
@@ -825,8 +998,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun recenterMap() {
         haptic()
-        _uiState.update { it.copy(mapPanX = 0f, mapPanY = 0f, mapZoom = 1f) }
-        setStatus("MAP // Mapa recentrado en coordenadas objetivo.")
+        _uiState.update { it.copy(mapPanX = 0f, mapPanY = 0f, mapZoom = 1f, mapWebZoom = 15) }
+        persistMapPrefs()
+        if (hardware.hasLocationPermission()) {
+            refreshPermissionFlags()
+        }
+        setStatus("MAP // Mapa recentrado en ubicación actual.")
+    }
+
+    private fun persistMapPrefs() {
+        val s = _uiState.value
+        viewModelScope.launch {
+            repo.saveMapPreferences(
+                style = s.mapStyle,
+                mapZoom = s.mapZoom,
+                mapWebZoom = s.mapWebZoom,
+                preferWebMap = s.preferWebMap,
+            )
+        }
     }
 
     fun addWaypoint(xNorm: Float, yNorm: Float) {
@@ -845,10 +1034,123 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         setStatus("MAP // Marcador '${wp.name}' fijado.")
     }
 
-    // RADIO & Local Audio controls
+    // RADIO & Local Music Folders controls
+    private fun buildMusicFolders(tracks: List<LocalAudioTrack>): List<MusicFolder> {
+        return tracks
+            .groupBy { it.folderPath }
+            .map { (path, group) ->
+                MusicFolder(
+                    path = path,
+                    name = group.firstOrNull()?.folderName ?: path,
+                    trackCount = group.size,
+                )
+            }
+            .sortedWith(compareByDescending<MusicFolder> { it.trackCount }.thenBy { it.name })
+    }
+
+    private fun getActiveMusicQueue(state: PipUiState): List<LocalAudioTrack> {
+        return if (state.selectedMusicFolders.isEmpty()) {
+            state.localTracks
+        } else {
+            state.localTracks.filter { it.folderPath in state.selectedMusicFolders }
+        }
+    }
+
+    fun scanDeviceMusic() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val granted = hardware.hasMediaAudioPermission()
+            val scanned = if (granted) hardware.queryDeviceAudioTracks() else emptyList()
+            withContext(Dispatchers.Main) {
+                _uiState.update { state ->
+                    val existingCustom = state.localTracks.filterNot { it.id.startsWith("ms_aud_") }
+                    val merged = (existingCustom + scanned).distinctBy { it.uriString }
+                    val folders = buildMusicFolders(merged)
+                    state.copy(
+                        hasMediaAudioPermission = granted,
+                        localTracks = merged,
+                        musicFolders = folders,
+                    )
+                }
+                if (granted) {
+                    val total = _uiState.value.localTracks.size
+                    val folderCount = _uiState.value.musicFolders.size
+                    setStatus("RADIO // Música indexada: $total pista(s) en $folderCount carpeta(s).")
+                }
+            }
+        }
+    }
+
+    fun addSafAudioFolder(treeUri: Uri) {
+        haptic()
+        viewModelScope.launch(Dispatchers.IO) {
+            val (folderPath, folderTracks) = hardware.querySafAudioFolder(treeUri)
+            withContext(Dispatchers.Main) {
+                if (folderTracks.isEmpty()) {
+                    setStatus("RADIO // No se encontraron pistas MP3/WAV/OGG/M4A/FLAC en esa carpeta.")
+                    return@withContext
+                }
+                var trackToAutoPlay: LocalAudioTrack? = null
+                _uiState.update { state ->
+                    val merged = (folderTracks + state.localTracks).distinctBy { it.uriString }
+                    val folders = buildMusicFolders(merged)
+                    if (!state.isRadioPlaying) {
+                        trackToAutoPlay = folderTracks.firstOrNull()
+                    }
+                    state.copy(
+                        localTracks = merged,
+                        musicFolders = folders,
+                        selectedMusicFolders = state.selectedMusicFolders + folderPath,
+                        savedSafFolderUris = state.savedSafFolderUris + treeUri.toString(),
+                    )
+                }
+                persistMusicPrefs()
+                setStatus("RADIO // Carpeta SAF guardada (${folderTracks.size} pistas).")
+                trackToAutoPlay?.let { playLocalTrack(it) }
+            }
+        }
+    }
+
+    fun toggleMusicFolder(folderPath: String) {
+        haptic()
+        _uiState.update { state ->
+            val next = if (folderPath in state.selectedMusicFolders) {
+                state.selectedMusicFolders - folderPath
+            } else {
+                state.selectedMusicFolders + folderPath
+            }
+            state.copy(selectedMusicFolders = next)
+        }
+        persistMusicPrefs()
+    }
+
+    fun selectAllMusicFolders() {
+        haptic()
+        _uiState.update { it.copy(selectedMusicFolders = emptySet()) }
+        persistMusicPrefs()
+        setStatus("RADIO // Cola activa: todas las carpetas (${_uiState.value.localTracks.size} pistas).")
+    }
+
+    private fun persistMusicPrefs() {
+        val s = _uiState.value
+        viewModelScope.launch {
+            repo.saveMusicPreferences(
+                selectedFolders = s.selectedMusicFolders,
+                safFolderUris = s.savedSafFolderUris,
+            )
+        }
+    }
+
     fun selectStation(station: RadioStation) {
         haptic()
-        _uiState.update { it.copy(activeStationId = station.id, isLocalAudioMode = false) }
+        audioProgressJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeStationId = station.id,
+                isLocalAudioMode = false,
+                audioPositionMs = 0L,
+                audioDurationMs = 0L,
+            )
+        }
         radioEngine.switchStation(station)
         if (!_uiState.value.isRadioPlaying || _uiState.value.isLocalAudioMode) {
             radioEngine.start(station, _uiState.value.radioVolume)
@@ -863,8 +1165,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val tracks = uris.map { hardware.queryLocalAudioTrack(it) }
         val first = tracks.first()
         _uiState.update { state ->
+            val merged = (tracks + state.localTracks).distinctBy { it.uriString }
             state.copy(
-                localTracks = tracks + state.localTracks,
+                localTracks = merged,
+                musicFolders = buildMusicFolders(merged),
                 activeLocalTrackId = first.id,
                 isLocalAudioMode = true,
             )
@@ -872,14 +1176,43 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         playLocalTrack(first)
     }
 
+    private fun startAudioProgressPolling() {
+        audioProgressJob?.cancel()
+        audioProgressJob = viewModelScope.launch {
+            while (isActive) {
+                val pos = radioEngine.getCurrentPositionMs()
+                val dur = radioEngine.getDurationMs()
+                _uiState.update { state ->
+                    if (!state.isLocalAudioMode || !state.isRadioPlaying) return@update state
+                    state.copy(
+                        audioPositionMs = pos,
+                        audioDurationMs = if (dur > 0L) dur else state.audioDurationMs,
+                    )
+                }
+                delay(400L)
+            }
+        }
+    }
+
     fun playLocalTrack(track: LocalAudioTrack) {
         haptic()
+        audioProgressJob?.cancel()
         val ok = radioEngine.playLocalAudio(
             context = getApplication(),
             uriString = track.uriString,
             initialVolume = _uiState.value.radioVolume,
+            onPreparedDuration = { dur ->
+                _uiState.update {
+                    it.copy(
+                        audioDurationMs = if (dur > 0L) dur else track.durationMs,
+                        audioPositionMs = 0L,
+                    )
+                }
+            },
             onCompletion = {
-                _uiState.update { it.copy(isRadioPlaying = false).withSyncedAutoMood() }
+                viewModelScope.launch(Dispatchers.Main) {
+                    playNextTrack(autoAdvance = true)
+                }
             },
         )
         _uiState.update {
@@ -887,23 +1220,76 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 activeLocalTrackId = track.id,
                 isLocalAudioMode = true,
                 isRadioPlaying = ok,
+                audioPositionMs = 0L,
+                audioDurationMs = track.durationMs,
             ).withSyncedAutoMood()
         }
-        setStatus(if (ok) "RADIO // Reproduciendo pista local: ${track.title}" else "RADIO // Error leyendo ${track.title}")
+        if (ok) {
+            startAudioProgressPolling()
+            setStatus("RADIO // Reproduciendo: ${track.title}")
+        } else {
+            setStatus("RADIO // Error leyendo ${track.title}")
+        }
+    }
+
+    fun playNextTrack(autoAdvance: Boolean = false) {
+        if (!autoAdvance) haptic()
+        val state = _uiState.value
+        val queue = getActiveMusicQueue(state)
+        if (queue.isEmpty()) {
+            _uiState.update { it.copy(isRadioPlaying = false).withSyncedAutoMood() }
+            return
+        }
+        val currentIdx = queue.indexOfFirst { it.id == state.activeLocalTrackId }
+        val nextTrack = if (currentIdx < 0) queue.first() else queue[(currentIdx + 1) % queue.size]
+        playLocalTrack(nextTrack)
+    }
+
+    fun playPreviousTrack() {
+        haptic()
+        val state = _uiState.value
+        val queue = getActiveMusicQueue(state)
+        if (queue.isEmpty()) return
+        if (state.isLocalAudioMode && state.isRadioPlaying && state.audioPositionMs > 3000L) {
+            seekAudioTo(0L)
+            return
+        }
+        val currentIdx = queue.indexOfFirst { it.id == state.activeLocalTrackId }
+        val prevTrack = if (currentIdx <= 0) queue.last() else queue[currentIdx - 1]
+        playLocalTrack(prevTrack)
+    }
+
+    fun seekAudioTo(positionMs: Long) {
+        val state = _uiState.value
+        if (!state.isLocalAudioMode) return
+        val clamped = positionMs.coerceIn(0L, state.audioDurationMs.coerceAtLeast(1L))
+        radioEngine.seekTo(clamped)
+        _uiState.update { it.copy(audioPositionMs = clamped) }
     }
 
     fun toggleRadioPlayback() {
         haptic()
         val state = _uiState.value
         if (state.isRadioPlaying) {
-            radioEngine.stop()
+            audioProgressJob?.cancel()
+            if (state.isLocalAudioMode) {
+                radioEngine.pauseLocalAudio()
+            } else {
+                radioEngine.stop()
+            }
             _uiState.update { it.copy(isRadioPlaying = false).withSyncedAutoMood() }
             setStatus("RADIO // Reproducción pausada.")
             return
         }
         if (state.isLocalAudioMode) {
-            val track = state.localTracks.firstOrNull { it.id == state.activeLocalTrackId }
-                ?: state.localTracks.firstOrNull()
+            if (radioEngine.resumeLocalAudio()) {
+                _uiState.update { it.copy(isRadioPlaying = true).withSyncedAutoMood() }
+                startAudioProgressPolling()
+                setStatus("RADIO // Reproducción reanudada.")
+                return
+            }
+            val queue = getActiveMusicQueue(state)
+            val track = queue.firstOrNull { it.id == state.activeLocalTrackId } ?: queue.firstOrNull()
             if (track != null) {
                 playLocalTrack(track)
                 return
@@ -962,6 +1348,32 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (next) hardware.triggerHapticTick(true)
     }
 
+    fun toggleNightMode() {
+        haptic()
+        val next = !_uiState.value.settings.nightModeEnabled
+        updateSettings(_uiState.value.settings.copy(nightModeEnabled = next))
+        setStatus(
+            if (next) {
+                "SYS // Modo nocturno AMOLED activado (verde atenuado)."
+            } else {
+                "SYS // Modo nocturno desactivado (brillo estándar)."
+            },
+        )
+    }
+
+    fun toggleAmoledSleepGuard() {
+        haptic()
+        val next = !_uiState.value.settings.amoledSleepGuardEnabled
+        updateSettings(_uiState.value.settings.copy(amoledSleepGuardEnabled = next))
+        setStatus(
+            if (next) {
+                "SYS // Ahorro AMOLED activo: la pantalla se apagará según el sistema."
+            } else {
+                "SYS // Guardia de apagado AMOLED desactivada."
+            },
+        )
+    }
+
     fun factoryReset() {
         haptic()
         viewModelScope.launch {
@@ -978,6 +1390,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        audioProgressJob?.cancel()
+        weatherJob?.cancel()
+        ppgJob?.cancel()
+        stopwatchJob?.cancel()
         radioEngine.stop()
         hardware.stopSensors()
         hardware.stopLocationUpdates()

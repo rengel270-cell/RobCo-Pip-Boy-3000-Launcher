@@ -2,6 +2,7 @@ package com.example.system
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -25,15 +26,19 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.Display
 import android.view.Surface
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.example.data.GalleryItem
 import com.example.data.LauncherAppInfo
 import com.example.data.LocalAudioTrack
 import com.example.data.LocalFileEntry
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -234,12 +239,282 @@ class DeviceHardwareController(private val context: Context) {
 
     fun queryLocalAudioTrack(uri: Uri): LocalAudioTrack {
         val entry = queryLocalFileEntry(uri)
+        val ext = entry.name.substringAfterLast('.', "AUDIO").uppercase(Locale.ROOT)
         return LocalAudioTrack(
             id = "trk_${uri.toString().hashCode()}",
             title = entry.name.substringBeforeLast('.').ifBlank { entry.name },
+            artist = "ARCHIVO SAF",
+            folderName = "SELECCIÓN SAF",
+            folderPath = "SAF://SELECCIÓN",
+            durationMs = 0L,
+            extension = ext,
             sizeLabel = entry.sizeLabel,
             uriString = uri.toString(),
         )
+    }
+
+    fun hasMediaImagesPermission(): Boolean {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            else -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+    }
+
+    fun hasMediaAudioPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun queryDeviceGalleryPhotos(limit: Int = 90): List<GalleryItem> {
+        if (!hasMediaImagesPermission()) return emptyList()
+        val result = mutableListOf<GalleryItem>()
+        val dateFmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+        )
+        val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media.DATE_ADDED} DESC"
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                sortOrder,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val modCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+                val addCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                val bucketCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                val wCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+                val hCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+
+                while (cursor.moveToNext() && result.size < limit) {
+                    val id = cursor.getLong(idCol)
+                    val contentUri = ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        id,
+                    )
+                    val title = if (nameCol >= 0) cursor.getString(nameCol) ?: "IMG_$id" else "IMG_$id"
+                    val epochSec = when {
+                        modCol >= 0 && cursor.getLong(modCol) > 0L -> cursor.getLong(modCol)
+                        addCol >= 0 -> cursor.getLong(addCol)
+                        else -> 0L
+                    }
+                    val dateLabel = if (epochSec > 0L) dateFmt.format(Date(epochSec * 1000L)) else "RECIENTE"
+                    val album = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "GALERÍA" else "GALERÍA"
+                    val w = if (wCol >= 0) cursor.getInt(wCol) else 0
+                    val h = if (hCol >= 0) cursor.getInt(hCol) else 0
+                    val dimLabel = if (w > 0 && h > 0) "${w}x${h} · " else ""
+                    result += GalleryItem(
+                        id = "ms_img_$id",
+                        title = title.substringBeforeLast('.').ifBlank { title }.uppercase(Locale.ROOT),
+                        meta = "$album // $dimLabel$dateLabel",
+                        contentUri = contentUri.toString(),
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    fun queryDeviceAudioTracks(limit: Int = 250): List<LocalAudioTrack> {
+        if (!hasMediaAudioPermission()) return emptyList()
+        val allowedExts = setOf("mp3", "wav", "ogg", "m4a", "flac")
+        val result = mutableListOf<LocalAudioTrack>()
+        val projection = mutableListOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+                add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.Audio.Media.DATA)
+            }
+        }.toTypedArray()
+
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} > 5000",
+                null,
+                sortOrder,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+                val bucketCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                } else {
+                    -1
+                }
+                @Suppress("DEPRECATION")
+                val dataCol = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                } else {
+                    -1
+                }
+
+                while (cursor.moveToNext() && result.size < limit) {
+                    val id = cursor.getLong(idCol)
+                    val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
+                    val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext.isNotEmpty() && ext !in allowedExts) continue
+
+                    val rawTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
+                    val cleanTitle = rawTitle.ifBlank { displayName.substringBeforeLast('.') }.ifBlank { "PISTA_$id" }
+                    val artist = (if (artistCol >= 0) cursor.getString(artistCol) else null)
+                        ?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "DESCONOCIDO"
+                    val durMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
+                    val sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+
+                    val relPath = if (relPathCol >= 0) cursor.getString(relPathCol).orEmpty().trim('/') else ""
+                    val bucket = if (bucketCol >= 0) cursor.getString(bucketCol).orEmpty() else ""
+                    val legacyParent = if (dataCol >= 0) {
+                        cursor.getString(dataCol).orEmpty().substringBeforeLast('/', "")
+                    } else {
+                        ""
+                    }
+                    val folderPath = when {
+                        relPath.isNotBlank() -> relPath
+                        legacyParent.isNotBlank() -> legacyParent.substringAfterLast('/', legacyParent)
+                        bucket.isNotBlank() -> bucket
+                        else -> "RAÍZ"
+                    }
+                    val folderName = bucket.ifBlank {
+                        folderPath.substringAfterLast('/').ifBlank { "MÚSICA" }
+                    }
+                    val contentUri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        id,
+                    )
+
+                    result += LocalAudioTrack(
+                        id = "ms_aud_$id",
+                        title = cleanTitle,
+                        artist = artist,
+                        folderName = folderName.uppercase(Locale.ROOT),
+                        folderPath = folderPath,
+                        durationMs = durMs,
+                        extension = ext.ifBlank { "MP3" }.uppercase(Locale.ROOT),
+                        sizeLabel = formatSize(sizeBytes),
+                        uriString = contentUri.toString(),
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    fun querySafAudioFolder(treeUri: Uri): Pair<String, List<LocalAudioTrack>> {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        val allowedExts = setOf("mp3", "wav", "ogg", "m4a", "flac")
+        val tracks = mutableListOf<LocalAudioTrack>()
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val folderDisplayName = treeDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "CARPETA SAF" }
+        val folderKey = "SAF/$folderDisplayName"
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+
+        runCatching {
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                val idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (c.moveToNext()) {
+                    val docId = if (idCol >= 0) c.getString(idCol).orEmpty() else continue
+                    val name = if (nameCol >= 0) c.getString(nameCol).orEmpty() else continue
+                    val mime = if (mimeCol >= 0) c.getString(mimeCol).orEmpty() else ""
+                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    if (ext !in allowedExts && !mime.startsWith("audio/")) continue
+                    val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    tracks += LocalAudioTrack(
+                        id = "saf_${docUri.toString().hashCode()}",
+                        title = name.substringBeforeLast('.').ifBlank { name },
+                        artist = "CARPETA SAF",
+                        folderName = folderDisplayName.uppercase(Locale.ROOT),
+                        folderPath = folderKey,
+                        durationMs = 0L,
+                        extension = ext.ifBlank { "AUDIO" }.uppercase(Locale.ROOT),
+                        sizeLabel = formatSize(sizeBytes),
+                        uriString = docUri.toString(),
+                    )
+                }
+            }
+        }
+        return folderKey to tracks.sortedBy { it.title.lowercase(Locale.ROOT) }
+    }
+
+    fun openSystemGalleryApp(): Boolean {
+        val photosIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_GALLERY)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(photosIntent); true }.getOrDefault(false)) {
+            return true
+        }
+        val viewImagesIntent = Intent(Intent.ACTION_VIEW).apply {
+            type = "image/*"
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(viewImagesIntent); true }.getOrDefault(false)
     }
 
     fun openUriExternally(uriString: String, mimeType: String): Boolean {

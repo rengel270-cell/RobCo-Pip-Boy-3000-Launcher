@@ -21,6 +21,12 @@ private val Context.pipDataStore: DataStore<Preferences> by preferencesDataStore
 data class PersistedSnapshot(
     val settings: PipSettings,
     val pinnedPackages: Set<String>,
+    val mapStyle: MapVisualStyle,
+    val mapZoom: Float,
+    val mapWebZoom: Int,
+    val preferWebMap: Boolean,
+    val selectedMusicFolders: Set<String>,
+    val savedSafFolderUris: Set<String>,
     val quests: List<QuestItem>,
     val notes: List<HoloNote>,
     val waypoints: List<MapWaypoint>,
@@ -39,8 +45,16 @@ class PipPreferencesRepository(private val context: Context) {
         val USE_METRIC = booleanPreferencesKey("use_metric")
         val CRT_FLICKER = booleanPreferencesKey("crt_flicker")
         val HAPTICS = booleanPreferencesKey("haptics")
+        val NIGHT_MODE = booleanPreferencesKey("night_mode")
+        val AMOLED_SLEEP_GUARD = booleanPreferencesKey("amoled_sleep_guard")
         val STEP_GOAL = intPreferencesKey("step_goal")
         val PINNED_PACKAGES = stringSetPreferencesKey("pinned_packages")
+        val MAP_STYLE = stringPreferencesKey("map_style")
+        val MAP_ZOOM = floatPreferencesKey("map_zoom")
+        val MAP_WEB_ZOOM = intPreferencesKey("map_web_zoom")
+        val PREFER_WEB_MAP = booleanPreferencesKey("prefer_web_map")
+        val SELECTED_MUSIC_FOLDERS = stringSetPreferencesKey("selected_music_folders")
+        val SAVED_SAF_FOLDER_URIS = stringSetPreferencesKey("saved_saf_folder_uris")
         val QUESTS_JSON = stringPreferencesKey("quests_json")
         val NOTES_JSON = stringPreferencesKey("notes_json")
         val WAYPOINTS_JSON = stringPreferencesKey("waypoints_json")
@@ -58,12 +72,24 @@ class PipPreferencesRepository(private val context: Context) {
             useMetricUnits = prefs[Keys.USE_METRIC] ?: true,
             crtFlickerEnabled = prefs[Keys.CRT_FLICKER] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+            nightModeEnabled = prefs[Keys.NIGHT_MODE] ?: false,
+            amoledSleepGuardEnabled = prefs[Keys.AMOLED_SLEEP_GUARD] ?: true,
             stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
         )
+
+        val mapStyleName = prefs[Keys.MAP_STYLE] ?: MapVisualStyle.FALLOUT_3.name
+        val resolvedMapStyle = runCatching { MapVisualStyle.valueOf(mapStyleName) }
+            .getOrDefault(MapVisualStyle.FALLOUT_3)
 
         PersistedSnapshot(
             settings = settings,
             pinnedPackages = prefs[Keys.PINNED_PACKAGES] ?: emptySet(),
+            mapStyle = resolvedMapStyle,
+            mapZoom = (prefs[Keys.MAP_ZOOM] ?: 1.0f).coerceIn(0.5f, 2.6f),
+            mapWebZoom = (prefs[Keys.MAP_WEB_ZOOM] ?: 14).coerceIn(3, 18),
+            preferWebMap = prefs[Keys.PREFER_WEB_MAP] ?: true,
+            selectedMusicFolders = prefs[Keys.SELECTED_MUSIC_FOLDERS] ?: emptySet(),
+            savedSafFolderUris = prefs[Keys.SAVED_SAF_FOLDER_URIS] ?: emptySet(),
             quests = decodeQuests(prefs[Keys.QUESTS_JSON]),
             notes = decodeNotes(prefs[Keys.NOTES_JSON]),
             waypoints = decodeWaypoints(prefs[Keys.WAYPOINTS_JSON]),
@@ -82,12 +108,38 @@ class PipPreferencesRepository(private val context: Context) {
             prefs[Keys.USE_METRIC] = settings.useMetricUnits
             prefs[Keys.CRT_FLICKER] = settings.crtFlickerEnabled
             prefs[Keys.HAPTICS] = settings.hapticsEnabled
+            prefs[Keys.NIGHT_MODE] = settings.nightModeEnabled
+            prefs[Keys.AMOLED_SLEEP_GUARD] = settings.amoledSleepGuardEnabled
             prefs[Keys.STEP_GOAL] = settings.stepGoal
         }
     }
 
     suspend fun savePinnedPackages(packages: Set<String>) {
         context.pipDataStore.edit { it[Keys.PINNED_PACKAGES] = packages }
+    }
+
+    suspend fun saveMapPreferences(
+        style: MapVisualStyle,
+        mapZoom: Float,
+        mapWebZoom: Int,
+        preferWebMap: Boolean,
+    ) {
+        context.pipDataStore.edit { prefs ->
+            prefs[Keys.MAP_STYLE] = style.name
+            prefs[Keys.MAP_ZOOM] = mapZoom
+            prefs[Keys.MAP_WEB_ZOOM] = mapWebZoom
+            prefs[Keys.PREFER_WEB_MAP] = preferWebMap
+        }
+    }
+
+    suspend fun saveMusicPreferences(
+        selectedFolders: Set<String>,
+        safFolderUris: Set<String>,
+    ) {
+        context.pipDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_MUSIC_FOLDERS] = selectedFolders
+            prefs[Keys.SAVED_SAF_FOLDER_URIS] = safFolderUris
+        }
     }
 
     suspend fun saveQuests(quests: List<QuestItem>) {

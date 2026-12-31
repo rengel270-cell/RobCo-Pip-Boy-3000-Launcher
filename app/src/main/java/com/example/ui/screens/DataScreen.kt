@@ -104,7 +104,7 @@ private fun DataQuestsContent(
             value = newTitle,
             onValueChange = { newTitle = it },
             singleLine = true,
-            placeholder = { Text("Título de misión...", style = MaterialTheme.typography.labelMedium, color = palette.preset.mid) },
+            placeholder = { Text("Título de misión...", style = MaterialTheme.typography.labelMedium, color = palette.mid) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = primary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -120,7 +120,7 @@ private fun DataQuestsContent(
             value = newDetail,
             onValueChange = { newDetail = it },
             singleLine = true,
-            placeholder = { Text("Detalle opcional...", style = MaterialTheme.typography.labelMedium, color = palette.preset.mid) },
+            placeholder = { Text("Detalle opcional...", style = MaterialTheme.typography.labelMedium, color = palette.mid) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = primary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -170,13 +170,13 @@ private fun DataQuestsContent(
                     Text(
                         text = quest.title.uppercase(),
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (quest.completed) palette.preset.mid else primary,
+                        color = if (quest.completed) palette.mid else primary,
                         textDecoration = if (quest.completed) TextDecoration.LineThrough else TextDecoration.None,
                     )
                     Text(
                         text = quest.detail,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.mid,
+                        color = palette.mid,
                     )
                 }
                 IconButton(
@@ -186,7 +186,7 @@ private fun DataQuestsContent(
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
                         contentDescription = "Eliminar misión ${quest.title}",
-                        tint = palette.preset.mid,
+                        tint = palette.mid,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -213,7 +213,7 @@ private fun DataNotesContent(
             value = title,
             onValueChange = { title = it },
             singleLine = true,
-            placeholder = { Text("Encabezado...", style = MaterialTheme.typography.labelMedium, color = palette.preset.mid) },
+            placeholder = { Text("Encabezado...", style = MaterialTheme.typography.labelMedium, color = palette.mid) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = primary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -230,7 +230,7 @@ private fun DataNotesContent(
             onValueChange = { body = it },
             minLines = 2,
             maxLines = 4,
-            placeholder = { Text("Contenido de la nota...", style = MaterialTheme.typography.labelMedium, color = palette.preset.mid) },
+            placeholder = { Text("Contenido de la nota...", style = MaterialTheme.typography.labelMedium, color = palette.mid) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = primary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -271,7 +271,7 @@ private fun DataNotesContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(note.title, style = MaterialTheme.typography.titleSmall, color = primary)
-                    Text(note.timestamp, style = MaterialTheme.typography.labelSmall, color = palette.preset.mid)
+                    Text(note.timestamp, style = MaterialTheme.typography.labelSmall, color = palette.mid)
                 }
                 IconButton(
                     onClick = { onDeleteNote(note.id) },
@@ -280,13 +280,13 @@ private fun DataNotesContent(
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
                         contentDescription = "Eliminar nota ${note.title}",
-                        tint = palette.preset.mid,
+                        tint = palette.mid,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(note.body, style = MaterialTheme.typography.bodyLarge, color = palette.preset.bright)
+            Text(note.body, style = MaterialTheme.typography.bodyLarge, color = palette.bright)
         }
     }
 }
@@ -311,14 +311,14 @@ private fun DataLogsContent(state: PipUiState) {
                     "Activa 'Pip-Boy Deefit Bridge' en STAT > VITALS o SYS para recibir notificaciones."
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.mid,
+                color = palette.mid,
             )
         } else {
             state.notifications.forEach { notif ->
                 Text(
                     text = "[${notif.time}] ${if (notif.isDeefitSource) "[DEEFIT] " else ""}${notif.title}: ${notif.text}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.preset.bright,
+                    color = palette.bright,
                     modifier = Modifier.padding(vertical = 2.dp),
                 )
             }
@@ -332,7 +332,7 @@ private fun DataLogsContent(state: PipUiState) {
             Text(
                 text = "[${entry.time}] ${entry.message}",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.bright,
+                color = palette.bright,
                 modifier = Modifier.padding(vertical = 2.dp),
             )
         }

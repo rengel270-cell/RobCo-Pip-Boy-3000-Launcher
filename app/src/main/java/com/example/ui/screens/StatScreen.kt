@@ -31,14 +31,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Sensors
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +60,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -76,6 +84,7 @@ import com.example.ui.components.PipSubTabRow
 import com.example.ui.components.VaultBoyCanvas
 import com.example.ui.theme.LocalPipPalette
 import com.example.ui.theme.OswaldFamily
+import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.pow
 
@@ -86,14 +95,18 @@ fun StatScreen(
     onCycleVaultBoy: () -> Unit,
     onSelectMood: (VaultMood) -> Unit,
     onToggleAutoMood: () -> Unit,
-    onApplyStimpak: () -> Unit,
-    onApplyRadAway: () -> Unit,
-    onHydrate: () -> Unit,
     onStartPulseMeasure: (Boolean) -> Unit,
     onAdjustSpecial: (String, Int) -> Unit,
     onTogglePerk: (String) -> Unit,
     onOpenDeefitBridge: () -> Unit,
     onOpenDeefitApp: () -> Unit,
+    onLaunchApp: (String, String) -> Unit,
+    onUnpinApp: (String) -> Unit,
+    onManagePinnedApps: () -> Unit,
+    onOpenNotificationCenter: () -> Unit,
+    onOpenNotificationSource: (String, String) -> Unit,
+    onDismissNotification: (String) -> Unit,
+    onClearNotifications: () -> Unit,
     onPermissionsUpdated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -117,9 +130,14 @@ fun StatScreen(
                     onCycleVaultBoy = onCycleVaultBoy,
                     onSelectMood = onSelectMood,
                     onToggleAutoMood = onToggleAutoMood,
-                    onApplyStimpak = onApplyStimpak,
-                    onApplyRadAway = onApplyRadAway,
-                    onHydrate = onHydrate,
+                    onLaunchApp = onLaunchApp,
+                    onUnpinApp = onUnpinApp,
+                    onManagePinnedApps = onManagePinnedApps,
+                    onOpenNotificationCenter = onOpenNotificationCenter,
+                    onOpenNotificationSource = onOpenNotificationSource,
+                    onDismissNotification = onDismissNotification,
+                    onClearNotifications = onClearNotifications,
+                    onOpenDeefitBridge = onOpenDeefitBridge,
                 )
                 StatSubTab.VITALS -> StatVitalsContent(
                     state = state,
@@ -148,23 +166,68 @@ private fun StatStatusContent(
     onCycleVaultBoy: () -> Unit,
     onSelectMood: (VaultMood) -> Unit,
     onToggleAutoMood: () -> Unit,
-    onApplyStimpak: () -> Unit,
-    onApplyRadAway: () -> Unit,
-    onHydrate: () -> Unit,
+    onLaunchApp: (String, String) -> Unit,
+    onUnpinApp: (String) -> Unit,
+    onManagePinnedApps: () -> Unit,
+    onOpenNotificationCenter: () -> Unit,
+    onOpenNotificationSource: (String, String) -> Unit,
+    onDismissNotification: (String) -> Unit,
+    onClearNotifications: () -> Unit,
+    onOpenDeefitBridge: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
     val t = state.telemetry
+    val pinnedApps = remember(state.installedApps) { state.installedApps.filter { it.isPinned } }
+
+    // Full live date & climatology bar
+    PipPanelBox {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = state.fullDateText,
+                style = MaterialTheme.typography.labelMedium,
+                color = primary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("text_full_date"),
+            )
+            Spacer(Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Thermostat,
+                    contentDescription = "Clima",
+                    tint = palette.bright,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = (t.weatherTempC?.let { "${it.toInt()}°C" } ?: "--°C") + " · ${t.weatherStatus}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.bright,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 
     // Main 3-column Pip-Boy hero row (Biometrics | Vault Boy | Stacked Watch Clock)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Left Telemetry
+        // Left Real Telemetry: Heartrate, SpO2, Climate
         Column(
             modifier = Modifier.weight(1.05f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -183,11 +246,16 @@ private fun StatStatusContent(
                     Text(
                         text = "BPM",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.mid,
+                        color = palette.mid,
                         modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
                 PipProgressBar(progress = (t.bpm - 40) / 100f)
+                Text(
+                    text = "HEARTRATE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -202,25 +270,32 @@ private fun StatStatusContent(
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        text = "SpO2",
+                        text = "O2",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.mid,
+                        color = palette.mid,
                         modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
                 PipProgressBar(progress = t.spo2 / 100f)
+                Text(
+                    text = "OXÍGENO SpO2",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
             }
 
             Column {
                 Text(
-                    text = "${t.systolic}/${t.diastolic}",
+                    text = t.weatherTempC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "--°C",
                     style = MaterialTheme.typography.titleMedium,
                     color = primary,
                 )
                 Text(
-                    text = "PRESIÓN mmHg",
+                    text = "CLIMA · ${t.weatherStatus}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.preset.mid,
+                    color = palette.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -234,13 +309,13 @@ private fun StatStatusContent(
             VaultBoyCanvas(
                 mood = state.vaultMood,
                 phosphorColor = primary,
-                midColor = palette.preset.mid,
+                midColor = palette.mid,
                 glowStrength = palette.glowStrength,
                 onClick = onCycleVaultBoy,
             )
             Surface(
                 onClick = onCycleVaultBoy,
-                color = palette.preset.soft,
+                color = palette.soft,
                 contentColor = primary,
                 shape = RoundedCornerShape(4.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -278,7 +353,7 @@ private fun StatStatusContent(
                         Text(
                             text = letter,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.preset.mid,
+                            color = palette.mid,
                             lineHeight = 11.sp,
                         )
                     }
@@ -309,7 +384,7 @@ private fun StatStatusContent(
                         Text(
                             text = state.amPmText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.preset.bright,
+                            color = palette.bright,
                             fontSize = 9.sp,
                         )
                         Box(
@@ -332,16 +407,264 @@ private fun StatStatusContent(
             Text(
                 text = "${state.dateText} · :${state.secondsText}",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.mid,
+                color = palette.mid,
                 modifier = Modifier.padding(top = 4.dp),
             )
+        }
+    }
+
+    // 1. Pinned / Favorite Apps Quick Launch Bar on Home Screen
+    PipPanelBox(highlighted = pinnedApps.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Filled.PushPin, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                Text(
+                    text = "APPS FIJADAS (${pinnedApps.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = primary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Surface(
+                onClick = onManagePinnedApps,
+                color = palette.soft,
+                contentColor = primary,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("btn_manage_pinned_apps"),
+            ) {
+                Text(
+                    text = "+ FIJAR APPS",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        if (pinnedApps.isEmpty()) {
+            Surface(
+                onClick = onManagePinnedApps,
+                color = Color.Black,
+                contentColor = palette.mid,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_empty_pinned_apps"),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                    Text(
+                        text = "TOCA PARA FIJAR TUS APPS FAVORITAS EN INICIO",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(pinnedApps, key = { it.packageName }) { app ->
+                    Surface(
+                        onClick = { onLaunchApp(app.packageName, app.label) },
+                        color = palette.soft,
+                        contentColor = primary,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, primary),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("home_pinned_${app.packageName}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "★ ${app.label.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            IconButton(
+                                onClick = { onUnpinApp(app.packageName) },
+                                modifier = Modifier.testTag("home_unpin_${app.packageName}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Quitar ${app.label} de inicio",
+                                    tint = palette.mid,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Quick Compact Notification Center (Phone + Deefit Pro)
+    PipPanelBox(highlighted = state.notifications.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Filled.Notifications, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                Text(
+                    text = "AVISOS RÁPIDOS (${state.notifications.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = primary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (state.notifications.isNotEmpty()) {
+                    Surface(
+                        onClick = onClearNotifications,
+                        color = palette.soft,
+                        contentColor = primary,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("btn_home_clear_notifs"),
+                    ) {
+                        Text(
+                            text = "LIMPIAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenNotificationCenter,
+                    color = palette.soft,
+                    contentColor = primary,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, primary),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("btn_home_open_notif_center"),
+                ) {
+                    Text(
+                        text = "VER TODO",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        if (state.notifications.isEmpty()) {
+            if (!state.isDeefitBridgeEnabled) {
+                Surface(
+                    onClick = onOpenDeefitBridge,
+                    color = Color.Black,
+                    contentColor = primary,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_home_enable_notif_bridge"),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                        Text(
+                            text = "ACTIVAR LECTURA DE NOTIFICACIONES Y DEEFIT PRO",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "SIN NOTIFICACIONES RECIENTES. DEEFIT PRO Y SISTEMA EN ESCUCHA.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                state.notifications.take(3).forEach { notif ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                            .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = (if (notif.isDeefitSource) "[DEEFIT] " else "") + notif.title.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${notif.time} · ${notif.text}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.bright,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onOpenNotificationSource(notif.appPackage, notif.title) },
+                                modifier = Modifier.testTag("btn_home_notif_open_${notif.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Abrir app origen",
+                                    tint = primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDismissNotification(notif.id) },
+                                modifier = Modifier.testTag("btn_home_notif_dismiss_${notif.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Descartar aviso",
+                                    tint = palette.mid,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     // 24-Mood Selector Bar (AUTO sync + 24 manual Vault Boy states)
     val moodListState = rememberLazyListState()
     LaunchedEffect(state.vaultMood) {
-        // item 0 is AUTO chip; moods start at index 1
         moodListState.animateScrollToItem(index = (state.vaultMood.ordinal + 1).coerceAtLeast(0))
     }
 
@@ -362,14 +685,14 @@ private fun StatStatusContent(
             Text(
                 text = if (state.isAutoMoodEnabled) "SYNC VIVO" else "MANUAL",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.bright,
+                color = palette.bright,
             )
         }
         Spacer(Modifier.height(2.dp))
         Text(
             text = state.vaultMood.description,
             style = MaterialTheme.typography.labelSmall,
-            color = palette.preset.mid,
+            color = palette.mid,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -383,7 +706,7 @@ private fun StatStatusContent(
             item(key = "auto_mood_chip") {
                 Surface(
                     onClick = onToggleAutoMood,
-                    color = if (state.isAutoMoodEnabled) primary else palette.preset.soft,
+                    color = if (state.isAutoMoodEnabled) primary else palette.soft,
                     contentColor = if (state.isAutoMoodEnabled) Color.Black else primary,
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, primary),
@@ -405,8 +728,8 @@ private fun StatStatusContent(
                     onClick = { onSelectMood(mood) },
                     color = when {
                         selected && !state.isAutoMoodEnabled -> primary
-                        selected -> palette.preset.mid.copy(alpha = 0.35f)
-                        else -> palette.preset.soft
+                        selected -> palette.mid.copy(alpha = 0.35f)
+                        else -> palette.soft
                     },
                     contentColor = if (selected && !state.isAutoMoodEnabled) Color.Black else primary,
                     shape = RoundedCornerShape(6.dp),
@@ -430,122 +753,145 @@ private fun StatStatusContent(
         }
     }
 
-    // Steps, Distance, Calories & Vitality Bars
-    val distanceKm = t.steps * 0.00076
+    // Real Dual Step Counters (Phone + Watch/Deefit Pro) + KCAL + Distance + Dual Batteries
+    val distKm = t.watchDistanceKm ?: (t.activeSteps * 0.00076f)
     val distanceLabel = if (state.settings.useMetricUnits) {
-        "${"%.2f".format(distanceKm)} km"
+        if (distKm < 1.0f && distKm > 0f) {
+            "${(distKm * 1000f).toInt()} m"
+        } else {
+            String.format(Locale.US, "%.2f km", distKm)
+        }
     } else {
-        "${"%.2f".format(distanceKm * 0.621371)} mi"
+        String.format(Locale.US, "%.2f mi", distKm * 0.621371f)
     }
-    val caloriesKcal = (t.steps * 0.04).toInt()
+    val caloriesKcal = t.watchKcal ?: (t.activeSteps * 0.04).toInt()
+    val watchStepsDisplay = t.watchSteps?.toString() ?: state.watchStepsText
+    val watchBatDisplay = t.watchBatteryPct?.let { "$it%" } ?: state.watchBatteryText
 
-    PipPanelBox {
+    PipPanelBox(highlighted = true) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "PASOS: ${t.steps} / ${state.settings.stepGoal}",
-                style = MaterialTheme.typography.labelMedium,
-                color = primary,
-            )
-            Text(
-                text = "$distanceLabel · $caloriesKcal kcal",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.bright,
-            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Filled.DirectionsWalk, contentDescription = null, tint = primary, modifier = Modifier.size(14.dp))
+                    Text("PASOS TELÉFONO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                }
+                Text(
+                    text = "${t.phoneSteps}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = primary,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.testTag("text_phone_steps"),
+                )
+                PipProgressBar(progress = t.phoneSteps.toFloat() / state.settings.stepGoal.coerceAtLeast(1))
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Filled.Watch, contentDescription = null, tint = primary, modifier = Modifier.size(14.dp))
+                    Text("PASOS RELOJ", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                }
+                Text(
+                    text = watchStepsDisplay,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.bright,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.testTag("text_watch_steps"),
+                )
+                PipProgressBar(progress = (t.watchSteps ?: 0).toFloat() / state.settings.stepGoal.coerceAtLeast(1))
+            }
         }
-        Spacer(Modifier.height(4.dp))
-        PipProgressBar(progress = t.steps.toFloat() / state.settings.stepGoal.coerceAtLeast(1), heightDp = 10)
 
         Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+                Column {
+                    Text("KCAL", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                    Text("$caloriesKcal", style = MaterialTheme.typography.titleSmall, color = primary, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Filled.Route, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+                Column {
+                    Text("DISTANCIA", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                    Text(distanceLabel, style = MaterialTheme.typography.titleSmall, color = primary, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("HP ${t.hp}/100", style = MaterialTheme.typography.labelSmall, color = primary)
-                PipProgressBar(progress = t.hp / 100f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, tint = primary, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "BAT. TELÉFONO ${t.batteryPct}%" + if (t.isCharging) " ⚡" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = primary,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                PipProgressBar(progress = t.batteryPct / 100f)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("RAD ${t.rads}%", style = MaterialTheme.typography.labelSmall, color = palette.preset.mid)
-                PipProgressBar(progress = t.rads / 100f)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("H2O ${t.hydration}%", style = MaterialTheme.typography.labelSmall, color = primary)
-                PipProgressBar(progress = t.hydration / 100f)
-            }
-        }
-    }
-
-    // Quick Aid Actions
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            onClick = onApplyStimpak,
-            color = palette.preset.soft,
-            contentColor = primary,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, primary),
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("btn_stimpak"),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(Icons.Filled.LocalHospital, contentDescription = "Stimpak", modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("STIMPAK", style = MaterialTheme.typography.labelSmall)
-            }
-        }
-
-        Surface(
-            onClick = onApplyRadAway,
-            color = palette.preset.soft,
-            contentColor = primary,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("btn_radaway"),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(Icons.Filled.Shield, contentDescription = "RadAway", modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("RADAWAY", style = MaterialTheme.typography.labelSmall)
-            }
-        }
-
-        Surface(
-            onClick = onHydrate,
-            color = palette.preset.soft,
-            contentColor = primary,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("btn_hydrate"),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(Icons.Filled.WaterDrop, contentDescription = "Hidratar", modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("AGUA", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Filled.Watch, contentDescription = null, tint = palette.mid, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "BAT. RELOJ $watchBatDisplay",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.bright,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                PipProgressBar(progress = (t.watchBatteryPct ?: 0) / 100f)
             }
         }
     }
@@ -599,7 +945,7 @@ private fun StatVitalsContent(
                 Icon(Icons.Filled.Favorite, contentDescription = "Monitor ECG", modifier = Modifier.size(18.dp))
                 Text("MONITOR CARDÍACO ECG // PPG", style = MaterialTheme.typography.titleSmall, color = primary)
             }
-            Text("${t.bpm} BPM", style = MaterialTheme.typography.titleSmall, color = palette.preset.bright)
+            Text("${t.bpm} BPM", style = MaterialTheme.typography.titleSmall, color = palette.bright)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -610,7 +956,6 @@ private fun StatVitalsContent(
                 .height(92.dp)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
         ) {
-            // Grid
             val cols = 8
             val rows = 4
             for (c in 1 until cols) {
@@ -622,14 +967,12 @@ private fun StatVitalsContent(
                 drawLine(primary.copy(alpha = 0.14f), Offset(0f, y), Offset(size.width, y), 1f)
             }
 
-            // ECG QRS waveform
             val path = Path()
             val samples = 120
             val midY = size.height * 0.56f
             for (i in 0..samples) {
                 val xNorm = i.toFloat() / samples
                 val phase = ((xNorm - ecgOffset + 1f) % 1f)
-                // Synthetic P-QRS-T complex
                 val pWave = 0.10f * exp(-((phase - 0.15f) / 0.03f).pow(2))
                 val qWave = -0.14f * exp(-((phase - 0.25f) / 0.012f).pow(2))
                 val rWave = 0.72f * exp(-((phase - 0.28f) / 0.014f).pow(2))
@@ -649,15 +992,15 @@ private fun StatVitalsContent(
             Text(
                 text = "ESCANEANDO (${state.ppgSourceLabel})... ${(state.ppgProgress * 100).toInt()}%",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.bright,
+                color = palette.bright,
             )
             Spacer(Modifier.height(4.dp))
             PipProgressBar(progress = state.ppgProgress, heightDp = 10)
         } else {
             Text(
-                text = "ÚLTIMA FUENTE: ${state.ppgSourceLabel} · PRESIÓN EST.: ${t.systolic}/${t.diastolic} mmHg",
+                text = "ÚLTIMA FUENTE: ${state.ppgSourceLabel} · SpO2: ${t.spo2}% · PRESIÓN: ${t.systolic}/${t.diastolic} mmHg",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.mid,
+                color = palette.mid,
             )
             Spacer(Modifier.height(6.dp))
             Button(
@@ -681,7 +1024,7 @@ private fun StatVitalsContent(
             Spacer(Modifier.height(6.dp))
             Button(
                 onClick = { onStartPulseMeasure(false) },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.preset.soft, contentColor = primary),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.soft, contentColor = primary),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -699,15 +1042,15 @@ private fun StatVitalsContent(
         Text(
             text = "ACELERÓMETRO: X=${"%.2f".format(t.accelX)}  Y=${"%.2f".format(t.accelY)}  Z=${"%.2f".format(t.accelZ)} m/s²",
             style = MaterialTheme.typography.bodyMedium,
-            color = palette.preset.bright,
+            color = palette.bright,
         )
         Text(
-            text = "LUZ AMBIENTAL: ${"%.1f".format(t.lightLux)} lx",
+            text = "LUZ AMBIENTAL: ${"%.1f".format(t.lightLux)} lx · CLIMA: ${t.weatherTempC?.let { "${it.toInt()}°C" } ?: "--"} (${t.weatherStatus})",
             style = MaterialTheme.typography.bodyMedium,
-            color = palette.preset.mid,
+            color = palette.mid,
         )
         Text(
-            text = "BATERÍA: ${t.batteryPct}% · ${"%.1f".format(t.batteryTempC)}°C · ${t.batteryVoltageMv} mV (${if (t.isCharging) "CARGANDO" else "DESCARGA"})",
+            text = "BATERÍA TELÉFONO: ${t.batteryPct}% · ${"%.1f".format(t.batteryTempC)}°C · ${t.batteryVoltageMv} mV (${if (t.isCharging) "CARGANDO" else "DESCARGA"})",
             style = MaterialTheme.typography.bodyMedium,
             color = primary,
         )
@@ -723,12 +1066,12 @@ private fun StatVitalsContent(
                 "BRIDGE: INACTIVO (Concede acceso a notificaciones para leer Deefit Pro / QiFit)"
             },
             style = MaterialTheme.typography.labelSmall,
-            color = palette.preset.bright,
+            color = palette.bright,
         )
         Text(
-            text = "MSG: ${state.deefitLastMessage} · PASOS: ${state.watchStepsText} · BPM: ${state.watchHeartRateText}",
+            text = "MSG: ${state.deefitLastMessage} · RELOJ: ${state.watchStepsText} pasos · ${state.watchHeartRateText} BPM · BAT: ${state.watchBatteryText}",
             style = MaterialTheme.typography.labelSmall,
-            color = palette.preset.mid,
+            color = palette.mid,
         )
         Spacer(Modifier.height(8.dp))
         Row(
@@ -750,7 +1093,7 @@ private fun StatVitalsContent(
             }
             Button(
                 onClick = onOpenDeefitApp,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.preset.soft, contentColor = primary),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.soft, contentColor = primary),
                 border = BorderStroke(1.dp, primary),
                 modifier = Modifier
                     .weight(1f)
@@ -765,7 +1108,7 @@ private fun StatVitalsContent(
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = { activityPermissionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION) },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.preset.soft, contentColor = primary),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.soft, contentColor = primary),
                 border = BorderStroke(1.dp, primary),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -802,7 +1145,7 @@ private fun StatSpecialContent(
                     Text(
                         text = attr.description,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.mid,
+                        color = palette.mid,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -868,7 +1211,7 @@ private fun StatPerksContent(
                     Text(
                         text = perk.summary,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.mid,
+                        color = palette.mid,
                     )
                 }
                 Spacer(Modifier.width(8.dp))

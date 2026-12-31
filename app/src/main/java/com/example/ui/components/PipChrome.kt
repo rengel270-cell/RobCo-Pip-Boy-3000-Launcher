@@ -17,21 +17,29 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FilterCenterFocus
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -54,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.InterceptedNotification
 import com.example.R
 import com.example.data.GalleryItem
 import com.example.data.MainTab
@@ -65,33 +74,39 @@ fun PipHeaderBar(
     batteryPct: Int,
     notificationCount: Int,
     isTorchOn: Boolean,
+    isNightMode: Boolean,
     onToggleTorch: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    weatherTempC: Float? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
     val dim = MaterialTheme.colorScheme.outline
+    val displayTemp = (weatherTempC ?: batteryTempC).toInt()
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = 4.dp),
+            .padding(bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.weight(1f),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(primary),
             )
             Text(
                 text = stringResource(R.string.header_brand),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -100,16 +115,69 @@ fun PipHeaderBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "N:$notificationCount · ${batteryTempC.toInt()}°C · $batteryPct%",
+                text = "${displayTemp}°C·$batteryPct%",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.preset.bright,
+                color = palette.bright,
+                maxLines = 1,
             )
+
+            Surface(
+                onClick = onOpenNotifications,
+                color = if (notificationCount > 0) palette.soft else Color.Transparent,
+                contentColor = primary,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, if (notificationCount > 0) primary else dim),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("btn_header_notifications"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Notifications,
+                        contentDescription = "Centro de notificaciones",
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "$notificationCount",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onToggleNightMode,
+                color = if (isNightMode) primary else palette.soft,
+                contentColor = if (isNightMode) Color.Black else primary,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, if (isNightMode) primary else dim),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("btn_header_night_mode"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DarkMode,
+                        contentDescription = "Modo nocturno AMOLED",
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+
             Surface(
                 onClick = onToggleTorch,
-                color = if (isTorchOn) primary else palette.preset.soft,
+                color = if (isTorchOn) primary else palette.soft,
                 contentColor = if (isTorchOn) Color.Black else primary,
                 shape = RoundedCornerShape(6.dp),
                 border = BorderStroke(1.dp, if (isTorchOn) primary else dim),
@@ -118,14 +186,14 @@ fun PipHeaderBar(
                     .testTag("btn_header_torch"),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Bolt,
                         contentDescription = "Linterna rápida",
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(13.dp),
                     )
                     Text(
                         text = stringResource(R.string.btn_quick_flash),
@@ -155,7 +223,7 @@ fun PipMainNavTabs(
         MainTab.entries.forEach { tab ->
             val selected = tab == activeTab
             val textColor by animateColorAsState(
-                targetValue = if (selected) primary else palette.preset.mid,
+                targetValue = if (selected) primary else palette.mid,
                 animationSpec = tween(180),
                 label = "tab_color",
             )
@@ -164,7 +232,7 @@ fun PipMainNavTabs(
                     .weight(1f)
                     .height(48.dp)
                     .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                    .background(if (selected) palette.preset.soft else Color.Transparent)
+                    .background(if (selected) palette.soft else Color.Transparent)
                     .clickable { onSelectTab(tab) }
                     .testTag("tab_${tab.name.lowercase()}"),
                 contentAlignment = Alignment.Center,
@@ -198,7 +266,7 @@ fun PipStatusBanner(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(palette.preset.soft)
+            .background(palette.soft)
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("status_banner"),
@@ -206,7 +274,7 @@ fun PipStatusBanner(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = palette.preset.bright,
+            color = palette.bright,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -235,8 +303,8 @@ fun <T> PipSubTabRow(
             val selected = item == selectedItem
             Surface(
                 onClick = { onSelect(item) },
-                color = if (selected) palette.preset.soft else Color.Transparent,
-                contentColor = if (selected) primary else palette.preset.mid,
+                color = if (selected) palette.soft else Color.Transparent,
+                contentColor = if (selected) primary else palette.mid,
                 shape = RoundedCornerShape(6.dp),
                 border = BorderStroke(1.dp, if (selected) primary else Color.Transparent),
                 modifier = Modifier
@@ -270,7 +338,7 @@ fun PipPanelBox(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (highlighted) palette.preset.soft else Color(0xFF040704))
+            .background(if (highlighted) palette.soft else Color(0xFF040704))
             .border(1.dp, border, RoundedCornerShape(10.dp))
             .padding(10.dp),
         content = content,
@@ -300,6 +368,188 @@ fun PipProgressBar(
                 .fillMaxWidth(clamped)
                 .background(primary, RoundedCornerShape(1.dp)),
         )
+    }
+}
+
+@Composable
+fun PipNotificationCenterDialog(
+    notifications: List<InterceptedNotification>,
+    isDeefitBridgeEnabled: Boolean,
+    onOpenSourceApp: (String, String) -> Unit,
+    onDismissNotification: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onOpenBridgeSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.88f))
+                .padding(14.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black)
+                    .border(2.dp, primary, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Notifications, contentDescription = null, tint = primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "NOTIFICACIONES (${notifications.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = onDismiss,
+                        color = palette.soft,
+                        contentColor = primary,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, primary),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("btn_close_notif_center"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cerrar", modifier = Modifier.size(15.dp))
+                            Text("CERRAR", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onClearAll,
+                        enabled = notifications.isNotEmpty(),
+                        border = BorderStroke(1.dp, if (notifications.isNotEmpty()) primary else MaterialTheme.colorScheme.outline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("btn_clear_all_notifications"),
+                    ) {
+                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("LIMPIAR AVISOS", style = MaterialTheme.typography.labelSmall)
+                    }
+
+                    if (!isDeefitBridgeEnabled) {
+                        Button(
+                            onClick = onOpenBridgeSettings,
+                            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("btn_notif_center_enable_bridge"),
+                        ) {
+                            Text("ACTIVAR ACCESO", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                if (notifications.isEmpty()) {
+                    PipPanelBox {
+                        Text(
+                            text = if (isDeefitBridgeEnabled) {
+                                "SIN AVISOS RECIENTES DEL TELÉFONO NI DEEFIT PRO."
+                            } else {
+                                "ACTIVA EL ACCESO A NOTIFICACIONES PARA VER AVISOS DEL TELÉFONO Y DEEFIT PRO."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mid,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(notifications, key = { it.id }) { notif ->
+                            PipPanelBox(highlighted = notif.isDeefitSource) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = (if (notif.isDeefitSource) "[DEEFIT] " else "") + notif.title.uppercase(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${notif.time} · ${notif.text}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.bright,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onOpenSourceApp(notif.appPackage, notif.title) },
+                                            modifier = Modifier.testTag("btn_notif_open_${notif.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = "Abrir app origen",
+                                                tint = primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDismissNotification(notif.id) },
+                                            modifier = Modifier.testTag("btn_notif_dismiss_${notif.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Descartar aviso",
+                                                tint = palette.mid,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -353,6 +603,7 @@ fun PipGalleryModal(
     item: GalleryItem,
     crtFilterOn: Boolean,
     onToggleCrtFilter: () -> Unit,
+    onOpenExternal: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
@@ -363,7 +614,6 @@ fun PipGalleryModal(
         null
     }
 
-    // Tint color matrix matching the active phosphor preset when CRT filter is enabled
     val crtColorFilter = if (crtFilterOn) {
         val r = primary.red
         val g = primary.green
@@ -386,120 +636,141 @@ fun PipGalleryModal(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
-                .padding(16.dp),
-            contentAlignment = Alignment.Center,
+                .background(Color.Black)
+                .padding(10.dp)
+                .border(2.dp, primary, RoundedCornerShape(14.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black)
-                    .border(2.dp, primary, RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.title,
                         style = MaterialTheme.typography.titleSmall,
                         color = primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = item.meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mid,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    onClick = onDismiss,
+                    color = palette.soft,
+                    contentColor = primary,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, primary),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("btn_close_gallery_modal"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Cerrar vista previa",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text("CERRAR", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = item.contentUri ?: item.drawableRes,
+                    contentDescription = item.title,
+                    placeholder = previewPainter,
+                    error = previewPainter,
+                    colorFilter = crtColorFilter,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (item.contentUri != null && onOpenExternal != null) {
                     Surface(
-                        onClick = onDismiss,
-                        color = palette.preset.soft,
+                        onClick = onOpenExternal,
+                        color = palette.soft,
                         contentColor = primary,
                         shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, primary),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
+                            .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .testTag("btn_close_gallery_modal"),
+                            .testTag("btn_open_photo_external"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Cerrar vista previa",
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Abrir en app externa",
                                 modifier = Modifier.size(16.dp),
                             )
-                            Text("CERRAR", style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.width(5.dp))
+                            Text("ABRIR EXTERNA", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
 
-                Box(
+                Surface(
+                    onClick = onToggleCrtFilter,
+                    color = if (crtFilterOn) primary else palette.soft,
+                    contentColor = if (crtFilterOn) Color.Black else primary,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, primary),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(280.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("btn_toggle_photo_filter"),
                 ) {
-                    AsyncImage(
-                        model = item.contentUri ?: item.drawableRes,
-                        contentDescription = item.title,
-                        placeholder = previewPainter,
-                        error = previewPainter,
-                        colorFilter = crtColorFilter,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = item.meta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.preset.mid,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        onClick = onToggleCrtFilter,
-                        color = if (crtFilterOn) primary else palette.preset.soft,
-                        contentColor = if (crtFilterOn) Color.Black else primary,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, primary),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("btn_toggle_photo_filter"),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FilterCenterFocus,
-                                contentDescription = "Alternar filtro CRT",
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = if (crtFilterOn) "FILTRO CRT: ON" else "FILTRO CRT: OFF",
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Filled.FilterCenterFocus,
+                            contentDescription = "Alternar filtro CRT",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (crtFilterOn) "FILTRO CRT: ON" else "FILTRO CRT: OFF",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }

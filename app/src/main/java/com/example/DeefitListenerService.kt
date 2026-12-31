@@ -26,11 +26,15 @@ data class PipBoyWatchData(
     val notificationCount: Int = 0,
     val stepsText: String = "--",
     val heartRateText: String = "--",
+    val watchBatteryText: String = "--%",
     val lastSyncTime: String? = null,
     val lastSourcePackage: String? = null,
     val syncedBpm: Int? = null,
     val syncedSpo2: Int? = null,
     val syncedSteps: Int? = null,
+    val syncedKcal: Int? = null,
+    val syncedDistanceKm: Float? = null,
+    val syncedWatchBatteryPct: Int? = null,
     val syncedSystolic: Int? = null,
     val syncedDiastolic: Int? = null,
     val recentNotifications: List<InterceptedNotification> = emptyList(),
@@ -52,6 +56,26 @@ object WatchBridge {
         _state.update { it.copy(notificationCount = activeCount) }
     }
 
+    fun clearNotifications() {
+        _state.update {
+            it.copy(
+                notificationCount = 0,
+                recentNotifications = emptyList(),
+                lastMessage = "AVISOS LIMPIADOS",
+            )
+        }
+    }
+
+    fun removeNotification(id: String) {
+        _state.update { prev ->
+            val filtered = prev.recentNotifications.filterNot { it.id == id }
+            prev.copy(
+                recentNotifications = filtered,
+                notificationCount = filtered.size.coerceAtMost(prev.notificationCount).coerceAtLeast(filtered.size),
+            )
+        }
+    }
+
     fun ingestNotification(
         packageName: String,
         title: String,
@@ -70,10 +94,26 @@ object WatchBridge {
             combined.contains("deefit", ignoreCase = true) ||
             combined.contains("qifit", ignoreCase = true)
 
-        val parsedBpm = extractNumber(combined, listOf("bpm", "lpm", "pulso", "ritmo"))
+        val parsedBpm = extractNumber(combined, listOf("bpm", "lpm", "pulso", "ritmo", "heart"))
             ?.toIntOrNull()?.takeIf { it in 35..220 }
         val parsedSteps = extractNumber(combined, listOf("pasos", "steps"))
             ?.toIntOrNull()?.takeIf { it in 1..200_000 }
+        val parsedKcal = Regex("""(\d{1,5})\s*(?:kcal|calor[ií]as|cal\b)""", RegexOption.IGNORE_CASE)
+            .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..20_000 }
+        val parsedDistKm = Regex("""(\d+(?:[.,]\d+)?)\s*(km|m\b)""", RegexOption.IGNORE_CASE)
+            .find(combined)?.let { match ->
+                val raw = match.groupValues[1].replace(',', '.').toFloatOrNull()
+                val unit = match.groupValues[2].lowercase(Locale.ROOT)
+                if (raw != null) if (unit == "km") raw else raw / 1000f else null
+            }?.takeIf { it in 0.01f..300f }
+        val parsedWatchBattery = if (isWatchApp) {
+            Regex("""(?:bat(?:er[ií]a|tery)?|nivel|carga|reloj|watch)\D{0,10}(\d{1,3})\s*%""", RegexOption.IGNORE_CASE)
+                .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }
+                ?: Regex("""(\d{1,3})\s*%""").find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?.takeIf { it in 0..100 && !combined.contains("spo2", ignoreCase = true) }
+        } else {
+            null
+        }
         val spo2Match = Regex("""(?:spo2|ox[ií]geno|o2)\D{0,6}(\d{2,3})\s*%?""", RegexOption.IGNORE_CASE).find(combined)
             ?: Regex("""(\d{2,3})\s*%\s*(?:spo2|o2)""", RegexOption.IGNORE_CASE).find(combined)
         val bpMatch = Regex("""(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmhg)?""", RegexOption.IGNORE_CASE).find(combined)
@@ -101,11 +141,15 @@ object WatchBridge {
                 lastMessage = if (isWatchApp) formattedWatchMsg else prev.lastMessage,
                 stepsText = parsedSteps?.toString() ?: prev.stepsText,
                 heartRateText = parsedBpm?.toString() ?: prev.heartRateText,
+                watchBatteryText = parsedWatchBattery?.let { "$it%" } ?: prev.watchBatteryText,
                 lastSyncTime = if (isWatchApp || parsedBpm != null || parsedSpo2 != null || parsedSteps != null) time else prev.lastSyncTime,
                 lastSourcePackage = if (isWatchApp) packageName else prev.lastSourcePackage,
                 syncedBpm = parsedBpm ?: prev.syncedBpm,
                 syncedSpo2 = parsedSpo2 ?: prev.syncedSpo2,
                 syncedSteps = parsedSteps ?: prev.syncedSteps,
+                syncedKcal = parsedKcal ?: prev.syncedKcal,
+                syncedDistanceKm = parsedDistKm ?: prev.syncedDistanceKm,
+                syncedWatchBatteryPct = parsedWatchBattery ?: prev.syncedWatchBatteryPct,
                 syncedSystolic = parsedSys ?: prev.syncedSystolic,
                 syncedDiastolic = parsedDia ?: prev.syncedDiastolic,
                 recentNotifications = (listOf(item) + prev.recentNotifications).take(20),

@@ -149,6 +149,7 @@ class PipRadioEngine(private val scope: CoroutineScope) {
         context: Context,
         uriString: String,
         initialVolume: Float,
+        onPreparedDuration: (Long) -> Unit = {},
         onCompletion: () -> Unit,
     ): Boolean {
         stopSynth()
@@ -166,11 +167,46 @@ class PipRadioEngine(private val scope: CoroutineScope) {
                 setVolume(volume, volume)
                 setOnCompletionListener { onCompletion() }
                 prepare()
+                onPreparedDuration(duration.toLong().coerceAtLeast(0L))
                 start()
             }
             mediaPlayer = player
             true
         }.getOrDefault(false)
+    }
+
+    fun pauseLocalAudio() {
+        runCatching {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
+            }
+        }
+    }
+
+    fun resumeLocalAudio(): Boolean {
+        return runCatching {
+            val mp = mediaPlayer ?: return@runCatching false
+            if (!mp.isPlaying) {
+                mp.start()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun seekTo(positionMs: Long) {
+        runCatching {
+            val mp = mediaPlayer ?: return@runCatching
+            val dur = mp.duration.coerceAtLeast(0)
+            mp.seekTo(positionMs.toInt().coerceIn(0, dur))
+        }
+    }
+
+    fun getCurrentPositionMs(): Long {
+        return runCatching { mediaPlayer?.currentPosition?.toLong()?.coerceAtLeast(0L) ?: 0L }.getOrDefault(0L)
+    }
+
+    fun getDurationMs(): Long {
+        return runCatching { mediaPlayer?.duration?.toLong()?.coerceAtLeast(0L) ?: 0L }.getOrDefault(0L)
     }
 
     fun switchStation(station: RadioStation) {

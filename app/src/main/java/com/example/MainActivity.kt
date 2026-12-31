@@ -1,6 +1,8 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -33,15 +35,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.MainTab
 import com.example.data.PipUiState
+import com.example.data.StatSubTab
 import com.example.ui.LauncherViewModel
 import com.example.ui.components.CrtOverlay
 import com.example.ui.components.PipGalleryModal
 import com.example.ui.components.PipHeaderBar
 import com.example.ui.components.PipMainNavTabs
+import com.example.ui.components.PipNotificationCenterDialog
 import com.example.ui.components.PipScreenFlashlightOverlay
 import com.example.ui.components.PipStatusBanner
 import com.example.ui.screens.DataScreen
@@ -54,6 +58,11 @@ import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.PipBoyTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val launcherViewModel: LauncherViewModel by lazy {
+        ViewModelProvider(this)[LauncherViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -61,17 +70,31 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
         setContent {
-            val viewModel: LauncherViewModel = viewModel()
+            val viewModel = launcherViewModel
             val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-            LaunchedEffect(state.screenBrightness) {
+            LaunchedEffect(state.settings.amoledSleepGuardEnabled, state.isScreenTorchActive) {
+                if (state.isScreenTorchActive) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else if (state.settings.amoledSleepGuardEnabled) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            LaunchedEffect(state.screenBrightness, state.settings.nightModeEnabled, state.isScreenTorchActive) {
                 val lp = window.attributes
-                lp.screenBrightness = state.screenBrightness
+                lp.screenBrightness = when {
+                    state.isScreenTorchActive -> 1.0f
+                    state.screenBrightness >= 0f -> state.screenBrightness
+                    state.settings.nightModeEnabled -> 0.16f
+                    else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
                 window.attributes = lp
             }
 
             PipBoyTheme(
                 preset = state.settings.preset,
+                nightMode = state.settings.nightModeEnabled,
                 glowStrength = state.settings.glowStrength,
                 scanlineOpacity = state.settings.scanlineOpacity,
                 fontScale = state.settings.fontScale,
@@ -83,6 +106,18 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Pressing HOME in singleTask mode returns to dashboard cleanly without restarting music or map
+        launcherViewModel.onHomeButtonPressed()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        launcherViewModel.refreshPermissionFlags()
+    }
 }
 
 @Composable
@@ -90,11 +125,14 @@ fun PipBoyLauncherApp(
     state: PipUiState,
     viewModel: LauncherViewModel,
 ) {
-    BackHandler(enabled = state.selectedGalleryItem != null || state.isScreenTorchActive || state.activeTab != MainTab.STAT) {
+    // Launcher root BackHandler stays enabled so Back never kills/restarts the activity or interrupts Radio/Map
+    BackHandler(enabled = true) {
         when {
+            state.isNotificationCenterOpen -> viewModel.closeNotificationCenter()
             state.selectedGalleryItem != null -> viewModel.closeGalleryModal()
             state.isScreenTorchActive -> viewModel.dismissScreenTorch()
             state.activeTab != MainTab.STAT -> viewModel.selectMainTab(MainTab.STAT)
+            state.statSubTab != StatSubTab.STATUS -> viewModel.selectStatSubTab(StatSubTab.STATUS)
         }
     }
 
@@ -125,9 +163,13 @@ fun PipBoyLauncherApp(
                 PipHeaderBar(
                     batteryTempC = state.telemetry.batteryTempC,
                     batteryPct = state.telemetry.batteryPct,
-                    notificationCount = state.hudNotificationCount,
+                    notificationCount = state.notifications.size.coerceAtLeast(state.hudNotificationCount),
                     isTorchOn = state.isHardwareTorchOn || state.isScreenTorchActive,
+                    isNightMode = state.settings.nightModeEnabled,
                     onToggleTorch = viewModel::toggleTorch,
+                    onToggleNightMode = viewModel::toggleNightMode,
+                    onOpenNotifications = viewModel::openNotificationCenter,
+                    weatherTempC = state.telemetry.weatherTempC,
                 )
 
                 PipMainNavTabs(
@@ -161,14 +203,18 @@ fun PipBoyLauncherApp(
                             onCycleVaultBoy = viewModel::cycleVaultMood,
                             onSelectMood = viewModel::selectVaultMood,
                             onToggleAutoMood = viewModel::toggleAutoMood,
-                            onApplyStimpak = viewModel::applyStimpak,
-                            onApplyRadAway = viewModel::applyRadAway,
-                            onHydrate = viewModel::hydrateCharacter,
                             onStartPulseMeasure = viewModel::startPulseMeasurement,
                             onAdjustSpecial = viewModel::adjustSpecial,
                             onTogglePerk = viewModel::togglePerk,
                             onOpenDeefitBridge = viewModel::openNotificationListenerSettings,
                             onOpenDeefitApp = viewModel::openDeefitProApp,
+                            onLaunchApp = viewModel::launchApp,
+                            onUnpinApp = viewModel::togglePinApp,
+                            onManagePinnedApps = viewModel::navigateToAppDrawer,
+                            onOpenNotificationCenter = viewModel::openNotificationCenter,
+                            onOpenNotificationSource = viewModel::openNotificationSourceApp,
+                            onDismissNotification = viewModel::dismissNotification,
+                            onClearNotifications = viewModel::clearAllNotifications,
                             onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.INV -> InvScreen(
@@ -180,6 +226,8 @@ fun PipBoyLauncherApp(
                             onTogglePinApp = viewModel::togglePinApp,
                             onLaunchApp = viewModel::launchApp,
                             onOpenGalleryItem = viewModel::openGalleryItem,
+                            onRefreshGalleryPhotos = viewModel::refreshDeviceGalleryPhotos,
+                            onOpenSystemGallery = viewModel::openSystemGallery,
                             onAddPickedPhoto = viewModel::addPickedPhoto,
                             onAddLocalFiles = viewModel::addLocalFiles,
                             onOpenLocalFile = viewModel::openLocalFile,
@@ -195,6 +243,9 @@ fun PipBoyLauncherApp(
                             onOpenDialer = viewModel::openDialer,
                             onOpenSettings = viewModel::openSettings,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,
+                            onToggleNightMode = viewModel::toggleNightMode,
+                            onToggleAmoledSleepGuard = viewModel::toggleAmoledSleepGuard,
+                            onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.DATA -> DataScreen(
                             state = state,
@@ -208,7 +259,9 @@ fun PipBoyLauncherApp(
                         MainTab.MAP -> MapScreen(
                             state = state,
                             onSelectSubTab = viewModel::selectMapSubTab,
-                            onToggleMapStyle = viewModel::toggleMapStyle,
+                            onSelectMapStyle = viewModel::selectMapStyle,
+                            onTogglePreferWebMap = viewModel::togglePreferWebMap,
+                            onAdjustWebZoom = viewModel::adjustWebMapZoom,
                             onAdjustZoom = viewModel::adjustMapZoom,
                             onPanMap = viewModel::panMap,
                             onRecenter = viewModel::recenterMap,
@@ -218,10 +271,18 @@ fun PipBoyLauncherApp(
                         MainTab.RADIO -> RadioScreen(
                             state = state,
                             onSelectStation = viewModel::selectStation,
+                            onScanDeviceMusic = viewModel::scanDeviceMusic,
+                            onAddSafFolder = viewModel::addSafAudioFolder,
                             onAddLocalTracks = viewModel::addLocalAudioTracks,
+                            onToggleFolder = viewModel::toggleMusicFolder,
+                            onSelectAllFolders = viewModel::selectAllMusicFolders,
                             onPlayLocalTrack = viewModel::playLocalTrack,
+                            onPreviousTrack = viewModel::playPreviousTrack,
+                            onNextTrack = { viewModel.playNextTrack(autoAdvance = false) },
+                            onSeekAudio = viewModel::seekAudioTo,
                             onTogglePlayback = viewModel::toggleRadioPlayback,
                             onVolumeChange = viewModel::updateRadioVolume,
+                            onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.SYS -> SysScreen(
                             state = state,
@@ -233,6 +294,8 @@ fun PipBoyLauncherApp(
                             onToggleMetricUnits = viewModel::toggleMetricUnits,
                             onToggleFlicker = viewModel::toggleCrtFlicker,
                             onToggleHaptics = viewModel::toggleHaptics,
+                            onToggleNightMode = viewModel::toggleNightMode,
+                            onToggleAmoledSleepGuard = viewModel::toggleAmoledSleepGuard,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,
                             onOpenDeefitBridge = viewModel::openNotificationListenerSettings,
                             onFactoryReset = viewModel::factoryReset,
@@ -243,7 +306,7 @@ fun PipBoyLauncherApp(
 
             CrtOverlay(
                 scanlineOpacity = state.settings.scanlineOpacity,
-                flickerEnabled = state.settings.crtFlickerEnabled,
+                flickerEnabled = state.settings.crtFlickerEnabled && !state.settings.nightModeEnabled,
                 phosphorColor = primary,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -254,11 +317,24 @@ fun PipBoyLauncherApp(
         PipScreenFlashlightOverlay(onDismiss = viewModel::dismissScreenTorch)
     }
 
+    if (state.isNotificationCenterOpen) {
+        PipNotificationCenterDialog(
+            notifications = state.notifications,
+            isDeefitBridgeEnabled = state.isDeefitBridgeEnabled,
+            onOpenSourceApp = viewModel::openNotificationSourceApp,
+            onDismissNotification = viewModel::dismissNotification,
+            onClearAll = viewModel::clearAllNotifications,
+            onOpenBridgeSettings = viewModel::openNotificationListenerSettings,
+            onDismiss = viewModel::closeNotificationCenter,
+        )
+    }
+
     state.selectedGalleryItem?.let { item ->
         PipGalleryModal(
             item = item,
             crtFilterOn = state.galleryCrtFilterOn,
             onToggleCrtFilter = viewModel::toggleGalleryCrtFilter,
+            onOpenExternal = { viewModel.openGalleryItemExternally(item) },
             onDismiss = viewModel::closeGalleryModal,
         )
     }
