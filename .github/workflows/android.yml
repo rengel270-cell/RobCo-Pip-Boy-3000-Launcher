@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -30,9 +30,10 @@ jobs:
 
       - name: Generate debug.keystore if missing
         run: |
-          if [ ! -f app/debug.keystore ]; then
+          mkdir -p RobCo-Pip-Boy-3000-Launcher app
+          if [ ! -f RobCo-Pip-Boy-3000-Launcher/debug.keystore ]; then
             keytool -genkey -v \
-              -keystore app/debug.keystore \
+              -keystore RobCo-Pip-Boy-3000-Launcher/debug.keystore \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -41,6 +42,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          cp -f RobCo-Pip-Boy-3000-Launcher/debug.keystore app/debug.keystore
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -52,4 +54,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pipboy-3000-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: "**/build/outputs/apk/debug/*.apk"
