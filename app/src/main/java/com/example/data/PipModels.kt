@@ -161,6 +161,18 @@ data class MapWaypoint(
     val lon: Double? = null,
 )
 
+data class MapSearchResult(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val type: String,
+)
+
+data class RoutePoint(
+    val lat: Double,
+    val lon: Double,
+)
+
 data class RadioStation(
     val id: String,
     val name: String,
@@ -181,6 +193,7 @@ data class PipSettings(
     val hapticsEnabled: Boolean = true,
     val nightModeEnabled: Boolean = false,
     val amoledSleepGuardEnabled: Boolean = true,
+    val phonePedometerEnabled: Boolean = true,
     val stepGoal: Int = 8000,
 )
 
@@ -209,6 +222,7 @@ data class TelemetryState(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val gpsAccuracyM: Float? = null,
+    val speedKmh: Float = 0f,
 ) {
     val activeSteps: Int
         get() = maxOf(phoneSteps, watchSteps ?: 0)
@@ -264,10 +278,30 @@ data class PipUiState(
     val preferWebMap: Boolean = true,
     val mapPanX: Float = 0f,
     val mapPanY: Float = 0f,
+    val mapFocusLat: Double? = null,
+    val mapFocusLon: Double? = null,
+    val mapSearchQuery: String = "",
+    val isSearchingPlaces: Boolean = false,
+    val mapSearchResults: List<MapSearchResult> = emptyList(),
+    val mapDestinationLat: Double? = null,
+    val mapDestinationLon: Double? = null,
+    val mapDestinationName: String? = null,
+    val isRoutingOsrm: Boolean = false,
+    val routePoints: List<RoutePoint> = emptyList(),
+    val routeDistanceKm: Float? = null,
+    val routeDurationMin: Int? = null,
     val isCachingOfflineMap: Boolean = false,
+    val offlineMapCacheLabel: String = "",
     val offlineMapCacheDone: Int = 0,
     val offlineMapCacheTotal: Int = 0,
     val cachedOfflineTileCount: Int = 0,
+    val cachedOfflineBytes: Long = 0L,
+    val isMotoModeActive: Boolean = false,
+    val motoTripRunning: Boolean = false,
+    val motoElapsedMs: Long = 0L,
+    val motoDistanceKm: Float = 0f,
+    val motoMaxSpeedKmh: Float = 0f,
+    val motoAvgSpeedKmh: Float = 0f,
     val waypoints: List<MapWaypoint> = defaultWaypoints(),
     val hasLocationPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,

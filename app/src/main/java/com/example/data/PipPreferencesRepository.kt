@@ -47,6 +47,7 @@ class PipPreferencesRepository(private val context: Context) {
         val HAPTICS = booleanPreferencesKey("haptics")
         val NIGHT_MODE = booleanPreferencesKey("night_mode")
         val AMOLED_SLEEP_GUARD = booleanPreferencesKey("amoled_sleep_guard")
+        val PHONE_PEDOMETER = booleanPreferencesKey("phone_pedometer_enabled")
         val STEP_GOAL = intPreferencesKey("step_goal")
         val PINNED_PACKAGES = stringSetPreferencesKey("pinned_packages")
         val MAP_STYLE = stringPreferencesKey("map_style")
@@ -74,6 +75,7 @@ class PipPreferencesRepository(private val context: Context) {
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             nightModeEnabled = prefs[Keys.NIGHT_MODE] ?: false,
             amoledSleepGuardEnabled = prefs[Keys.AMOLED_SLEEP_GUARD] ?: true,
+            phonePedometerEnabled = prefs[Keys.PHONE_PEDOMETER] ?: true,
             stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
         )
 
@@ -110,6 +112,7 @@ class PipPreferencesRepository(private val context: Context) {
             prefs[Keys.HAPTICS] = settings.hapticsEnabled
             prefs[Keys.NIGHT_MODE] = settings.nightModeEnabled
             prefs[Keys.AMOLED_SLEEP_GUARD] = settings.amoledSleepGuardEnabled
+            prefs[Keys.PHONE_PEDOMETER] = settings.phonePedometerEnabled
             prefs[Keys.STEP_GOAL] = settings.stepGoal
         }
     }
@@ -182,6 +185,10 @@ class PipPreferencesRepository(private val context: Context) {
                     put("x", w.xNorm.toDouble())
                     put("y", w.yNorm.toDouble())
                     put("type", w.type)
+                    if (w.lat != null && w.lon != null) {
+                        put("lat", w.lat)
+                        put("lon", w.lon)
+                    }
                 },
             )
         }
@@ -256,6 +263,8 @@ class PipPreferencesRepository(private val context: Context) {
                             xNorm = o.getDouble("x").toFloat(),
                             yNorm = o.getDouble("y").toFloat(),
                             type = o.optString("type", "CUSTOM"),
+                            lat = if (o.has("lat")) o.getDouble("lat") else null,
+                            lon = if (o.has("lon")) o.getDouble("lon") else null,
                         ),
                     )
                 }

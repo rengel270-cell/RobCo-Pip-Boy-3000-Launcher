@@ -42,6 +42,7 @@ import com.example.data.PipUiState
 import com.example.data.StatSubTab
 import com.example.ui.LauncherViewModel
 import com.example.ui.components.CrtOverlay
+import com.example.ui.components.MotoSpeedometerOverlay
 import com.example.ui.components.PipGalleryModal
 import com.example.ui.components.PipHeaderBar
 import com.example.ui.components.PipMainNavTabs
@@ -73,10 +74,14 @@ class MainActivity : ComponentActivity() {
             val viewModel = launcherViewModel
             val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-            LaunchedEffect(state.settings.amoledSleepGuardEnabled, state.isScreenTorchActive) {
-                if (state.isScreenTorchActive) {
+            LaunchedEffect(
+                state.settings.amoledSleepGuardEnabled,
+                state.isScreenTorchActive,
+                state.isMotoModeActive,
+            ) {
+                if (state.isMotoModeActive || state.isScreenTorchActive) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else if (state.settings.amoledSleepGuardEnabled) {
+                } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
@@ -128,6 +133,7 @@ fun PipBoyLauncherApp(
     // Launcher root BackHandler stays enabled so Back never kills/restarts the activity or interrupts Radio/Map
     BackHandler(enabled = true) {
         when {
+            state.isMotoModeActive -> viewModel.closeMotoMode()
             state.isNotificationCenterOpen -> viewModel.closeNotificationCenter()
             state.selectedGalleryItem != null -> viewModel.closeGalleryModal()
             state.isScreenTorchActive -> viewModel.dismissScreenTorch()
@@ -215,6 +221,9 @@ fun PipBoyLauncherApp(
                             onOpenNotificationSource = viewModel::openNotificationSourceApp,
                             onDismissNotification = viewModel::dismissNotification,
                             onClearNotifications = viewModel::clearAllNotifications,
+                            onTogglePhonePedometer = viewModel::togglePhonePedometer,
+                            onResetPhoneSteps = viewModel::resetPhoneSteps,
+                            onOpenMotoMode = viewModel::openMotoMode,
                             onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.INV -> InvScreen(
@@ -266,8 +275,18 @@ fun PipBoyLauncherApp(
                             onPanMap = viewModel::panMap,
                             onRecenter = viewModel::recenterMap,
                             onAddWaypoint = viewModel::addWaypoint,
+                            onSearchQueryChange = viewModel::updateMapSearchQuery,
+                            onSearchPlaces = viewModel::searchMapPlaces,
+                            onSelectSearchResult = viewModel::selectSearchResult,
+                            onSetDestination = viewModel::setMapDestination,
+                            onTraceOsrmRoute = viewModel::traceOsrmRoute,
+                            onClearMapRoute = viewModel::clearMapRoute,
                             onOpenGoogleMapsRoute = viewModel::openGoogleMapsRoute,
-                            onCacheOfflineMap = viewModel::cacheOfflineMapTiles,
+                            onCacheVenezuelaRegion = viewModel::cacheVenezuelaRegion,
+                            onCacheDetailedZone = viewModel::cacheDetailedMapZone,
+                            onCancelOfflineCache = viewModel::cancelOfflineMapCache,
+                            onClearOfflineCache = viewModel::clearOfflineMapCache,
+                            onOpenMotoMode = viewModel::openMotoMode,
                             onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.RADIO -> RadioScreen(
@@ -313,6 +332,16 @@ fun PipBoyLauncherApp(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+
+    if (state.isMotoModeActive) {
+        MotoSpeedometerOverlay(
+            state = state,
+            onToggleTrip = viewModel::toggleMotoTrip,
+            onResetTrip = viewModel::resetMotoTrip,
+            onExitMotoMode = viewModel::closeMotoMode,
+            onPermissionsUpdated = viewModel::refreshPermissionFlags,
+        )
     }
 
     if (state.isScreenTorchActive) {

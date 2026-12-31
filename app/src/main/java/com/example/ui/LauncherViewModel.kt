@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.location.Location
 import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
@@ -15,6 +16,7 @@ import com.example.data.LocalAudioTrack
 import com.example.data.LocalFileEntry
 import com.example.data.LogEntry
 import com.example.data.MainTab
+import com.example.data.MapSearchResult
 import com.example.data.MapSubTab
 import com.example.data.MapVisualStyle
 import com.example.data.MapWaypoint
@@ -24,6 +26,7 @@ import com.example.data.PipSettings
 import com.example.data.PipUiState
 import com.example.data.QuestItem
 import com.example.data.RadioStation
+import com.example.data.RoutePoint
 import com.example.data.StatSubTab
 import com.example.data.VaultMood
 import com.example.data.defaultPerks
@@ -69,6 +72,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var stopwatchJob: Job? = null
     private var audioProgressJob: Job? = null
     private var weatherJob: Job? = null
+    private var offlineCacheJob: Job? = null
+    private var searchPlacesJob: Job? = null
+    private var osrmRouteJob: Job? = null
+    private var motoJob: Job? = null
+    private var lastMotoLocation: Location? = null
+    private var lastPedometerEnabled: Boolean? = null
     private var lastWeatherFetchMs: Long = 0L
     private var lastWeatherHadGps: Boolean = false
     private var hasRestoredPersistedMapsAndMusic: Boolean = false
@@ -97,6 +106,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
                 val isFirstRestore = !hasRestoredPersistedMapsAndMusic
                 hasRestoredPersistedMapsAndMusic = true
+                val pedometerChanged = lastPedometerEnabled != null &&
+                    lastPedometerEnabled != snap.settings.phonePedometerEnabled
+                val initialDisablePedometer = lastPedometerEnabled == null && !snap.settings.phonePedometerEnabled
+                lastPedometerEnabled = snap.settings.phonePedometerEnabled
 
                 _uiState.update { state ->
                     state.copy(
@@ -113,6 +126,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         selectedMusicFolders = if (isFirstRestore) snap.selectedMusicFolders else state.selectedMusicFolders,
                         savedSafFolderUris = if (isFirstRestore) snap.savedSafFolderUris else state.savedSafFolderUris,
                     )
+                }
+                if (pedometerChanged || initialDisablePedometer) {
+                    startHardwareSensors(snap.settings.phonePedometerEnabled)
                 }
                 if (isFirstRestore && snap.savedSafFolderUris.isNotEmpty()) {
                     restoreSavedSafFolders(snap.savedSafFolderUris)
@@ -266,8 +282,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startHardwareSensors() {
+    private fun startHardwareSensors(
+        stepCounterEnabled: Boolean = _uiState.value.settings.phonePedometerEnabled,
+    ) {
         hardware.startSensors(
+            stepCounterEnabled = stepCounterEnabled,
             onAccelerometer = { x, y, z, stepped ->
                 _uiState.update { state ->
                     val newPhoneSteps = if (stepped) state.telemetry.phoneSteps + 1 else state.telemetry.phoneSteps
@@ -305,6 +324,33 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun togglePhonePedometer() {
+        haptic()
+        val next = !_uiState.value.settings.phonePedometerEnabled
+        setPhonePedometerEnabled(next)
+    }
+
+    fun setPhonePedometerEnabled(enabled: Boolean) {
+        updateSettings(_uiState.value.settings.copy(phonePedometerEnabled = enabled))
+        startHardwareSensors(enabled)
+        setStatus(
+            if (enabled) {
+                "STAT // Podómetro del teléfono ACTIVADO."
+            } else {
+                "STAT // Podómetro del teléfono DESACTIVADO (pasos reloj intactos)."
+            },
+        )
+    }
+
+    fun resetPhoneSteps() {
+        haptic()
+        _uiState.update { state ->
+            state.copy(telemetry = state.telemetry.copy(phoneSteps = 0))
+        }
+        startHardwareSensors(_uiState.value.settings.phonePedometerEnabled)
+        setStatus("STAT // Pasos del teléfono puestos a cero.")
+    }
+
     fun refreshPermissionFlags() {
         val locGranted = hardware.hasLocationPermission()
         val camGranted = hardware.hasCameraPermission()
@@ -327,7 +373,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (actGranted && !prevActGranted) {
-            startHardwareSensors()
+            startHardwareSensors(_uiState.value.settings.phonePedometerEnabled)
             setStatus("STAT // Sensor de pasos físico activado.")
         }
         if (imgGranted && (!prevImgGranted || _uiState.value.devicePhotos.isEmpty())) {
@@ -339,13 +385,49 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (locGranted) {
             hardware.startLocationUpdates { loc ->
                 val firstFix = !lastWeatherHadGps
+                val prevLoc = lastMotoLocation
+                val rawSpeedKmh = if (loc.hasSpeed()) {
+                    loc.speed * 3.6f
+                } else if (prevLoc != null && loc.time > prevLoc.time) {
+                    val dtSec = (loc.time - prevLoc.time) / 1000f
+                    val distM = prevLoc.distanceTo(loc)
+                    if (dtSec > 0.4f && distM >= 2f) (distM / dtSec) * 3.6f else 0f
+                } else {
+                    0f
+                }
+                val cleanSpeedKmh = if (rawSpeedKmh < 0.8f) 0f else rawSpeedKmh
+
                 _uiState.update { state ->
+                    var nextDistKm = state.motoDistanceKm
+                    var nextMaxSpeed = state.motoMaxSpeedKmh
+                    var nextAvgSpeed = state.motoAvgSpeedKmh
+
+                    if (state.isMotoModeActive && state.motoTripRunning) {
+                        if (prevLoc != null && loc.accuracy <= 65f) {
+                            val deltaM = prevLoc.distanceTo(loc)
+                            if (deltaM in 1.5f..800f) {
+                                nextDistKm += deltaM / 1000f
+                            }
+                        }
+                        lastMotoLocation = loc
+                        nextMaxSpeed = maxOf(nextMaxSpeed, cleanSpeedKmh)
+                        if (state.motoElapsedMs > 2000L) {
+                            nextAvgSpeed = nextDistKm / (state.motoElapsedMs / 3_600_000f)
+                        }
+                    } else {
+                        lastMotoLocation = loc
+                    }
+
                     state.copy(
                         telemetry = state.telemetry.copy(
                             latitude = loc.latitude,
                             longitude = loc.longitude,
                             gpsAccuracyM = loc.accuracy,
+                            speedKmh = cleanSpeedKmh,
                         ),
+                        motoDistanceKm = nextDistKm,
+                        motoMaxSpeedKmh = nextMaxSpeed,
+                        motoAvgSpeedKmh = nextAvgSpeed,
                     )
                 }
                 if (firstFix) {
@@ -479,10 +561,80 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 isNotificationCenterOpen = false,
                 selectedGalleryItem = null,
                 isScreenTorchActive = false,
+                isMotoModeActive = false,
                 activeTab = MainTab.STAT,
                 statSubTab = StatSubTab.STATUS,
             ).withSyncedAutoMood()
         }
+    }
+
+    // Moto Mode / Live Tachometer & Speedometer
+    fun openMotoMode() {
+        haptic()
+        _uiState.update { it.copy(isMotoModeActive = true) }
+        if (hardware.hasLocationPermission()) {
+            refreshPermissionFlags()
+        }
+        setStatus("MOTO // Modo moto y velocímetro GPS en vivo activo.")
+    }
+
+    fun closeMotoMode() {
+        haptic()
+        _uiState.update { it.copy(isMotoModeActive = false) }
+        setStatus("MOTO // Modo moto cerrado; pantalla vuelve a ajuste normal.")
+    }
+
+    fun toggleMotoTrip() {
+        haptic()
+        if (_uiState.value.motoTripRunning) {
+            motoJob?.cancel()
+            lastMotoLocation = null
+            _uiState.update { it.copy(motoTripRunning = false) }
+            setStatus("MOTO // Ruta en pausa.")
+        } else {
+            lastMotoLocation = null
+            _uiState.update { it.copy(motoTripRunning = true) }
+            motoJob?.cancel()
+            motoJob = viewModelScope.launch {
+                var lastTick = System.currentTimeMillis()
+                while (isActive) {
+                    delay(250L)
+                    val now = System.currentTimeMillis()
+                    val delta = now - lastTick
+                    lastTick = now
+                    _uiState.update { state ->
+                        if (!state.motoTripRunning) return@update state
+                        val nextElapsed = state.motoElapsedMs + delta
+                        val avg = if (nextElapsed > 2000L) {
+                            state.motoDistanceKm / (nextElapsed / 3_600_000f)
+                        } else {
+                            0f
+                        }
+                        state.copy(
+                            motoElapsedMs = nextElapsed,
+                            motoAvgSpeedKmh = avg,
+                        )
+                    }
+                }
+            }
+            setStatus("MOTO // Grabando ruta y telemetría.")
+        }
+    }
+
+    fun resetMotoTrip() {
+        haptic()
+        motoJob?.cancel()
+        lastMotoLocation = null
+        _uiState.update {
+            it.copy(
+                motoTripRunning = false,
+                motoElapsedMs = 0L,
+                motoDistanceKm = 0f,
+                motoMaxSpeedKmh = 0f,
+                motoAvgSpeedKmh = 0f,
+            )
+        }
+        setStatus("MOTO // Odómetro y cronómetro de ruta reiniciados.")
     }
 
     // Notification Center
@@ -1003,7 +1155,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun recenterMap() {
         haptic()
-        _uiState.update { it.copy(mapPanX = 0f, mapPanY = 0f, mapZoom = 1f, mapWebZoom = 15) }
+        _uiState.update {
+            it.copy(
+                mapPanX = 0f,
+                mapPanY = 0f,
+                mapZoom = 1f,
+                mapWebZoom = 15,
+                mapFocusLat = null,
+                mapFocusLon = null,
+            )
+        }
         persistMapPrefs()
         if (hardware.hasLocationPermission()) {
             refreshPermissionFlags()
@@ -1023,39 +1184,204 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateMapSearchQuery(query: String) {
+        _uiState.update { it.copy(mapSearchQuery = query) }
+    }
+
+    fun searchMapPlaces() {
+        val q = _uiState.value.mapSearchQuery.trim()
+        if (q.isEmpty()) return
+        haptic()
+        searchPlacesJob?.cancel()
+        _uiState.update { it.copy(isSearchingPlaces = true, mapSearchResults = emptyList()) }
+        searchPlacesJob = viewModelScope.launch {
+            val results = OfflineMapHelper.searchPlacesNominatim(q)
+            _uiState.update {
+                it.copy(
+                    isSearchingPlaces = false,
+                    mapSearchResults = results,
+                )
+            }
+            setStatus(
+                if (results.isEmpty()) {
+                    "MAP // Sin resultados en OpenStreetMap para '$q'."
+                } else {
+                    "MAP // ${results.size} lugares encontrados para '$q'."
+                },
+            )
+        }
+    }
+
+    fun selectSearchResult(result: MapSearchResult) {
+        haptic()
+        val shortName = result.name.substringBefore(",").trim().ifEmpty { result.name }
+        _uiState.update {
+            it.copy(
+                mapFocusLat = result.lat,
+                mapFocusLon = result.lon,
+                mapDestinationLat = result.lat,
+                mapDestinationLon = result.lon,
+                mapDestinationName = shortName,
+                mapSearchResults = emptyList(),
+                mapPanX = 0f,
+                mapPanY = 0f,
+                mapWebZoom = 14,
+                routePoints = emptyList(),
+                routeDistanceKm = null,
+                routeDurationMin = null,
+            )
+        }
+        setStatus("MAP // Destino fijado: $shortName.")
+    }
+
+    fun setMapDestination(lat: Double, lon: Double, label: String? = null) {
+        haptic()
+        val cleanName = label ?: String.format(Locale.US, "DESTINO (%.4f, %.4f)", lat, lon)
+        _uiState.update {
+            it.copy(
+                mapDestinationLat = lat,
+                mapDestinationLon = lon,
+                mapDestinationName = cleanName,
+                routePoints = emptyList(),
+                routeDistanceKm = null,
+                routeDurationMin = null,
+            )
+        }
+        setStatus("MAP // Destino marcado: $cleanName")
+    }
+
+    fun traceOsrmRoute() {
+        val s = _uiState.value
+        val destLat = s.mapDestinationLat
+        val destLon = s.mapDestinationLon
+        if (destLat == null || destLon == null) {
+            setStatus("MAP // Toca un punto del mapa o busca un lugar primero.")
+            return
+        }
+        haptic()
+        val startLat = s.telemetry.latitude ?: 8.1222
+        val startLon = s.telemetry.longitude ?: -63.5497
+        osrmRouteJob?.cancel()
+        _uiState.update { it.copy(isRoutingOsrm = true) }
+        setStatus("MAP // Calculando ruta real OSRM...")
+        osrmRouteJob = viewModelScope.launch {
+            val result = OfflineMapHelper.fetchOsrmRoute(startLat, startLon, destLat, destLon)
+            if (result != null) {
+                _uiState.update {
+                    it.copy(
+                        isRoutingOsrm = false,
+                        routePoints = result.points,
+                        routeDistanceKm = result.distanceKm,
+                        routeDurationMin = result.durationMin,
+                    )
+                }
+                val msg = String.format(
+                    Locale.US,
+                    "MAP // Ruta OSRM: %.1f km · %d min aprox.",
+                    result.distanceKm,
+                    result.durationMin,
+                )
+                setStatus(msg)
+            } else {
+                _uiState.update { it.copy(isRoutingOsrm = false) }
+                setStatus("MAP // No se pudo trazar ruta OSRM (verifica red o destino).")
+            }
+        }
+    }
+
+    fun clearMapRoute() {
+        haptic()
+        osrmRouteJob?.cancel()
+        _uiState.update {
+            it.copy(
+                mapDestinationLat = null,
+                mapDestinationLon = null,
+                mapDestinationName = null,
+                mapFocusLat = null,
+                mapFocusLon = null,
+                isRoutingOsrm = false,
+                routePoints = emptyList(),
+                routeDistanceKm = null,
+                routeDurationMin = null,
+            )
+        }
+        setStatus("MAP // Destino y ruta limpiados.")
+    }
+
     fun openGoogleMapsRoute() {
         haptic()
         val s = _uiState.value
         val t = s.telemetry
         val targetWp = s.waypoints.lastOrNull { it.type == "CUSTOM" && it.lat != null && it.lon != null }
-        val lat = targetWp?.lat ?: t.latitude ?: 8.1222
-        val lon = targetWp?.lon ?: t.longitude ?: -63.5497
+        val lat = s.mapDestinationLat ?: targetWp?.lat ?: t.latitude ?: 8.1222
+        val lon = s.mapDestinationLon ?: targetWp?.lon ?: t.longitude ?: -63.5497
         OfflineMapHelper.openGoogleMapsRoute(getApplication(), lat, lon)
         appendLog("Mejor ruta Google Maps lanzada hacia %.4f, %.4f".format(Locale.US, lat, lon))
         setStatus("MAP // Abriendo mejor ruta en Google Maps...")
     }
 
-    fun cacheOfflineMapTiles() {
+    fun cacheVenezuelaRegion() {
         if (_uiState.value.isCachingOfflineMap) return
         haptic()
-        val t = _uiState.value.telemetry
-        val lat = t.latitude ?: 8.1222
-        val lon = t.longitude ?: -63.5497
+        val totalExpected = OfflineMapHelper.buildVenezuelaTileJobs().size
         _uiState.update {
             it.copy(
                 isCachingOfflineMap = true,
+                offlineMapCacheLabel = "VENEZUELA - CARRETERAS (Z6-Z10)",
                 offlineMapCacheDone = 0,
-                offlineMapCacheTotal = 75,
+                offlineMapCacheTotal = totalExpected,
             )
         }
-        setStatus("MAP // Descargando teselas offline alrededor del sector...")
-        viewModelScope.launch {
-            OfflineMapHelper.cacheTilesAround(
+        setStatus("MAP // Descargando carreteras de Venezuela (Zoom 6-10)...")
+        offlineCacheJob?.cancel()
+        offlineCacheJob = viewModelScope.launch {
+            OfflineMapHelper.cacheVenezuelaRegion(getApplication()) { done, total ->
+                _uiState.update {
+                    it.copy(
+                        offlineMapCacheDone = done,
+                        offlineMapCacheTotal = total,
+                    )
+                }
+            }
+            val (count, bytes) = withContext(Dispatchers.IO) {
+                OfflineMapHelper.getCacheStats(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    isCachingOfflineMap = false,
+                    offlineMapCacheLabel = "",
+                    cachedOfflineTileCount = count,
+                    cachedOfflineBytes = bytes,
+                )
+            }
+            val mb = bytes / (1024.0 * 1024.0)
+            appendLog(String.format(Locale.US, "Caché Venezuela lista: %d teselas (%.1f MB).", count, mb))
+            setStatus(String.format(Locale.US, "MAP // Venezuela offline lista (%d teselas · %.1f MB).", count, mb))
+        }
+    }
+
+    fun cacheDetailedMapZone() {
+        if (_uiState.value.isCachingOfflineMap) return
+        haptic()
+        val s = _uiState.value
+        val lat = s.mapDestinationLat ?: s.mapFocusLat ?: s.telemetry.latitude ?: 8.1222
+        val lon = s.mapDestinationLon ?: s.mapFocusLon ?: s.telemetry.longitude ?: -63.5497
+        val totalExpected = OfflineMapHelper.buildDetailedZoneJobs(lat, lon).size
+        _uiState.update {
+            it.copy(
+                isCachingOfflineMap = true,
+                offlineMapCacheLabel = "ZONA DETALLADA (Z11-Z15)",
+                offlineMapCacheDone = 0,
+                offlineMapCacheTotal = totalExpected,
+            )
+        }
+        setStatus("MAP // Descargando zona detallada (Zoom 11-15)...")
+        offlineCacheJob?.cancel()
+        offlineCacheJob = viewModelScope.launch {
+            OfflineMapHelper.cacheDetailedZone(
                 context = getApplication(),
                 lat = lat,
                 lon = lon,
-                zoomLevels = listOf(13, 14, 15),
-                radiusTiles = 2,
             ) { done, total ->
                 _uiState.update {
                     it.copy(
@@ -1064,24 +1390,72 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
-            val count = withContext(Dispatchers.IO) {
-                OfflineMapHelper.countCachedTiles(getApplication())
+            val (count, bytes) = withContext(Dispatchers.IO) {
+                OfflineMapHelper.getCacheStats(getApplication())
             }
             _uiState.update {
                 it.copy(
                     isCachingOfflineMap = false,
+                    offlineMapCacheLabel = "",
                     cachedOfflineTileCount = count,
+                    cachedOfflineBytes = bytes,
                 )
             }
-            appendLog("Caché de mapa offline completada: $count teselas almacenadas.")
-            setStatus("MAP // Mapa offline guardado ($count teselas listas).")
+            val mb = bytes / (1024.0 * 1024.0)
+            appendLog(String.format(Locale.US, "Zona detallada guardada: %d teselas (%.1f MB).", count, mb))
+            setStatus(String.format(Locale.US, "MAP // Zona detallada guardada (%d teselas · %.1f MB).", count, mb))
+        }
+    }
+
+    fun cancelOfflineMapCache() {
+        haptic()
+        offlineCacheJob?.cancel()
+        viewModelScope.launch {
+            val (count, bytes) = withContext(Dispatchers.IO) {
+                OfflineMapHelper.getCacheStats(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    isCachingOfflineMap = false,
+                    offlineMapCacheLabel = "",
+                    cachedOfflineTileCount = count,
+                    cachedOfflineBytes = bytes,
+                )
+            }
+            setStatus("MAP // Descarga offline detenida.")
+        }
+    }
+
+    fun clearOfflineMapCache() {
+        haptic()
+        offlineCacheJob?.cancel()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                OfflineMapHelper.clearTileCache(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    isCachingOfflineMap = false,
+                    offlineMapCacheLabel = "",
+                    offlineMapCacheDone = 0,
+                    offlineMapCacheTotal = 0,
+                    cachedOfflineTileCount = 0,
+                    cachedOfflineBytes = 0L,
+                )
+            }
+            setStatus("MAP // Caché offline eliminada (0 MB).")
         }
     }
 
     private fun refreshOfflineMapTileCount() {
         viewModelScope.launch(Dispatchers.IO) {
-            val count = OfflineMapHelper.countCachedTiles(getApplication())
-            _uiState.update { it.copy(cachedOfflineTileCount = count) }
+            val (count, bytes) = OfflineMapHelper.getCacheStats(getApplication())
+            _uiState.update {
+                it.copy(
+                    cachedOfflineTileCount = count,
+                    cachedOfflineBytes = bytes,
+                )
+            }
         }
     }
 
@@ -1470,6 +1844,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         weatherJob?.cancel()
         ppgJob?.cancel()
         stopwatchJob?.cancel()
+        offlineCacheJob?.cancel()
+        searchPlacesJob?.cancel()
+        osrmRouteJob?.cancel()
+        motoJob?.cancel()
         radioEngine.stop()
         hardware.stopSensors()
         hardware.stopLocationUpdates()

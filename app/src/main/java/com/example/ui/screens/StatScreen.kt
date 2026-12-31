@@ -41,11 +41,13 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
@@ -88,6 +90,7 @@ import com.example.ui.theme.OswaldFamily
 import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 @Composable
 fun StatScreen(
@@ -108,6 +111,9 @@ fun StatScreen(
     onOpenNotificationSource: (String, String) -> Unit,
     onDismissNotification: (String) -> Unit,
     onClearNotifications: () -> Unit,
+    onTogglePhonePedometer: () -> Unit,
+    onResetPhoneSteps: () -> Unit,
+    onOpenMotoMode: () -> Unit,
     onPermissionsUpdated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,6 +145,10 @@ fun StatScreen(
                     onDismissNotification = onDismissNotification,
                     onClearNotifications = onClearNotifications,
                     onOpenDeefitBridge = onOpenDeefitBridge,
+                    onTogglePhonePedometer = onTogglePhonePedometer,
+                    onResetPhoneSteps = onResetPhoneSteps,
+                    onOpenMotoMode = onOpenMotoMode,
+                    onPermissionsUpdated = onPermissionsUpdated,
                 )
                 StatSubTab.VITALS -> StatVitalsContent(
                     state = state,
@@ -175,11 +185,23 @@ private fun StatStatusContent(
     onDismissNotification: (String) -> Unit,
     onClearNotifications: () -> Unit,
     onOpenDeefitBridge: () -> Unit,
+    onTogglePhonePedometer: () -> Unit,
+    onResetPhoneSteps: () -> Unit,
+    onOpenMotoMode: () -> Unit,
+    onPermissionsUpdated: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
     val t = state.telemetry
     val pinnedApps = remember(state.installedApps) { state.installedApps.filter { it.isPinned } }
+    val activityPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onPermissionsUpdated()
+        if (granted && !state.settings.phonePedometerEnabled) {
+            onTogglePhonePedometer()
+        }
+    }
 
     // Full live date & climatology bar
     PipPanelBox {
@@ -825,6 +847,80 @@ private fun StatStatusContent(
             }
         }
 
+        Spacer(Modifier.height(6.dp))
+
+        // Explicit Phone Pedometer On/Off Switch + Zero Phone Steps (separate from watch steps)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                onClick = {
+                    val enabling = !state.settings.phonePedometerEnabled
+                    if (enabling && !state.hasActivityRecognitionPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                    }
+                    onTogglePhonePedometer()
+                },
+                color = if (state.settings.phonePedometerEnabled) primary else palette.soft,
+                contentColor = if (state.settings.phonePedometerEnabled) Color.Black else primary,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, primary),
+                modifier = Modifier
+                    .weight(1.35f)
+                    .height(48.dp)
+                    .testTag("btn_toggle_phone_pedometer"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Filled.DirectionsWalk, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (state.settings.phonePedometerEnabled) {
+                            "PODÓMETRO TLF: ON"
+                        } else {
+                            "PODÓMETRO TLF: OFF"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onResetPhoneSteps,
+                color = palette.soft,
+                contentColor = primary,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("btn_reset_phone_steps"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "CERO PASOS",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
 
         Row(
@@ -934,6 +1030,35 @@ private fun StatStatusContent(
                 }
                 Spacer(Modifier.height(2.dp))
                 PipProgressBar(progress = (t.watchBatteryPct ?: 0) / 100f)
+            }
+        }
+    }
+
+    // Quick-Launch Moto Speedometer Mode from STAT Home
+    PipPanelBox {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("MODO MOTO / VELOCÍMETRO", style = MaterialTheme.typography.labelSmall, color = primary, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "VEL: ${t.speedKmh.roundToInt()} km/h · TACÓMETRO EN VIVO",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
+            }
+            Button(
+                onClick = onOpenMotoMode,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("btn_open_moto_from_stat"),
+            ) {
+                Icon(Icons.Filled.TwoWheeler, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("MODO MOTO", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
         }
     }

@@ -560,6 +560,7 @@ class DeviceHardwareController(private val context: Context) {
     }
 
     fun startSensors(
+        stepCounterEnabled: Boolean = true,
         onAccelerometer: (Float, Float, Float, Boolean) -> Unit,
         onHardwareStepDelta: (Int) -> Unit,
         onLightLux: (Float) -> Unit,
@@ -567,9 +568,10 @@ class DeviceHardwareController(private val context: Context) {
     ) {
         val sm = sensorManager ?: return
         stopSensors()
+        initialHardwareStepCount = null
 
         val accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        val stepCounterSensor = if (hasActivityRecognitionPermission()) {
+        val stepCounterSensor = if (stepCounterEnabled && hasActivityRecognitionPermission()) {
             sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
         } else {
             null
@@ -593,7 +595,7 @@ class DeviceHardwareController(private val context: Context) {
                         accelBaseline = accelBaseline * 0.9f + magnitude * 0.1f
                         val delta = magnitude - accelBaseline
                         val now = System.currentTimeMillis()
-                        val stepped = !hasHwStepSensor && delta > 2.3f && (now - lastStepTimestampMs) > 320L
+                        val stepped = stepCounterEnabled && !hasHwStepSensor && delta > 2.3f && (now - lastStepTimestampMs) > 320L
                         if (stepped) {
                             lastStepTimestampMs = now
                         }
@@ -601,6 +603,7 @@ class DeviceHardwareController(private val context: Context) {
                     }
 
                     Sensor.TYPE_STEP_COUNTER -> {
+                        if (!stepCounterEnabled) return
                         val rawTotal = event.values[0]
                         val base = initialHardwareStepCount
                         if (base == null) {
@@ -665,12 +668,12 @@ class DeviceHardwareController(private val context: Context) {
 
         if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
             runCatching {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 4000L, 5f, listener)
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, listener)
             }
         }
         if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
             runCatching {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 6000L, 10f, listener)
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 3f, listener)
             }
         }
     }
