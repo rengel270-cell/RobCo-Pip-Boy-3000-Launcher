@@ -16,6 +16,7 @@ import com.example.data.LocalAudioTrack
 import com.example.data.LocalFileEntry
 import com.example.data.LogEntry
 import com.example.data.MainTab
+import com.example.data.MapPrimaryMode
 import com.example.data.MapSearchResult
 import com.example.data.MapSubTab
 import com.example.data.MapVisualStyle
@@ -82,6 +83,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var lastMotoLocation: Location? = null
     private var lastPedometerEnabled: Boolean? = null
     private var lastViewportBounds: DoubleArray? = null
+    private var lastViewportCenterLat: Double? = null
+    private var lastViewportCenterLon: Double? = null
     private var lastWeatherFetchMs: Long = 0L
     private var lastWeatherHadGps: Boolean = false
     private var hasRestoredPersistedMapsAndMusic: Boolean = false
@@ -95,6 +98,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         refreshInstalledApps()
         refreshOfflineMapTileCount()
         loadCachedPoisFromDisk()
+        viewModelScope.launch { OfflineMapHelper.ensureLeafletAssetsCached(getApplication()) }
         fetchWeatherIfNeeded(force = true)
         appendLog("Núcleo ROBCO PIP-OS v3.00 inicializado.")
     }
@@ -124,8 +128,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         waypoints = snap.waypoints,
                         specialAttrs = updatedSpecial,
                         perks = updatedPerks,
+                        mapPrimaryMode = if (isFirstRestore) snap.mapPrimaryMode else state.mapPrimaryMode,
                         mapStyle = if (isFirstRestore) snap.mapStyle else state.mapStyle,
                         mapGreenFilterEnabled = if (isFirstRestore) snap.mapGreenFilterEnabled else state.mapGreenFilterEnabled,
+                        googleMapsGreenFilterEnabled = if (isFirstRestore) snap.googleMapsGreenFilterEnabled else state.googleMapsGreenFilterEnabled,
                         mapZoom = if (isFirstRestore) snap.mapZoom else state.mapZoom,
                         mapWebZoom = if (isFirstRestore) snap.mapWebZoom else state.mapWebZoom,
                         preferWebMap = if (isFirstRestore) snap.preferWebMap else state.preferWebMap,
@@ -1116,6 +1122,27 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     // MAP controls (persisted in DataStore)
+    fun selectMapPrimaryMode(mode: MapPrimaryMode) {
+        haptic()
+        _uiState.update { it.copy(mapPrimaryMode = mode) }
+        persistMapPrefs()
+        setStatus("MAP // ${mode.label} activo.")
+    }
+
+    fun toggleGoogleMapsGreenFilter() {
+        haptic()
+        val next = !_uiState.value.googleMapsGreenFilterEnabled
+        _uiState.update { it.copy(googleMapsGreenFilterEnabled = next) }
+        persistMapPrefs()
+        setStatus(
+            if (next) {
+                "MAP // Filtro verde aplicado a Google Maps Web."
+            } else {
+                "MAP // Colores reales en Google Maps Web."
+            },
+        )
+    }
+
     fun selectMapStyle(style: MapVisualStyle) {
         haptic()
         _uiState.update {
@@ -1236,6 +1263,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         zoom: Int,
     ) {
         lastViewportBounds = doubleArrayOf(south, west, north, east)
+        lastViewportCenterLat = (south + north) / 2.0
+        lastViewportCenterLon = (west + east) / 2.0
         val clampedZoom = zoom.coerceIn(5, 20)
         _uiState.update { state ->
             val label = if (clampedZoom < 13 && !state.isFetchingPois) {
@@ -1335,8 +1364,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val s = _uiState.value
         viewModelScope.launch {
             repo.saveMapPreferences(
+                primaryMode = s.mapPrimaryMode,
                 style = s.mapStyle,
                 greenFilterEnabled = s.mapGreenFilterEnabled,
+                googleMapsGreenFilterEnabled = s.googleMapsGreenFilterEnabled,
                 mapZoom = s.mapZoom,
                 mapWebZoom = s.mapWebZoom,
                 preferWebMap = s.preferWebMap,
@@ -1385,7 +1416,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 mapSearchResults = emptyList(),
                 mapPanX = 0f,
                 mapPanY = 0f,
-                mapWebZoom = 14,
+                mapWebZoom = 15,
                 routePoints = emptyList(),
                 routeDistanceKm = null,
                 routeDurationMin = null,
@@ -1473,11 +1504,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val s = _uiState.value
         val t = s.telemetry
         val targetWp = s.waypoints.lastOrNull { it.type == "CUSTOM" && it.lat != null && it.lon != null }
-        val lat = s.mapDestinationLat ?: targetWp?.lat ?: t.latitude ?: 8.1222
-        val lon = s.mapDestinationLon ?: targetWp?.lon ?: t.longitude ?: -63.5497
-        OfflineMapHelper.openGoogleMapsRoute(getApplication(), lat, lon)
-        appendLog("Mejor ruta Google Maps lanzada hacia %.4f, %.4f".format(Locale.US, lat, lon))
-        setStatus("MAP // Abriendo mejor ruta en Google Maps...")
+        val lat = s.mapDestinationLat ?: lastViewportCenterLat ?: targetWp?.lat ?: t.latitude ?: 8.1222
+        val lon = s.mapDestinationLon ?: lastViewportCenterLon ?: targetWp?.lon ?: t.longitude ?: -63.5497
+        val queryLabel = s.mapDestinationName ?: s.mapSearchQuery.trim().takeIf { it.isNotEmpty() }
+        OfflineMapHelper.openGoogleMapsSearchOrNav(getApplication(), lat, lon, queryLabel)
+        appendLog("Google Maps abierto en %.4f, %.4f".format(Locale.US, lat, lon))
+        setStatus("MAP // Abriendo zona/destino en Google Maps...")
     }
 
     fun cacheVenezuelaRegion() {
@@ -1487,7 +1519,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 isCachingOfflineMap = true,
-                offlineMapCacheLabel = "VENEZUELA - CARRETERAS (Z6-Z10)",
+                offlineMapCacheLabel = "VENEZUELA - RUTAS (Z6-Z10)",
                 offlineMapCacheDone = 0,
                 offlineMapCacheTotal = totalExpected,
             )
@@ -1524,24 +1556,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.isCachingOfflineMap) return
         haptic()
         val s = _uiState.value
-        val lat = s.mapDestinationLat ?: s.mapFocusLat ?: s.telemetry.latitude ?: 8.1222
-        val lon = s.mapDestinationLon ?: s.mapFocusLon ?: s.telemetry.longitude ?: -63.5497
+        val lat = lastViewportCenterLat ?: s.mapDestinationLat ?: s.mapFocusLat ?: s.telemetry.latitude ?: 8.1222
+        val lon = lastViewportCenterLon ?: s.mapDestinationLon ?: s.mapFocusLon ?: s.telemetry.longitude ?: -63.5497
+        val layer = OfflineMapHelper.layerForStyle(s.mapStyle)
         val totalExpected = OfflineMapHelper.buildDetailedZoneJobs(lat, lon).size
         _uiState.update {
             it.copy(
                 isCachingOfflineMap = true,
-                offlineMapCacheLabel = "ZONA DETALLADA (Z11-Z15)",
+                offlineMapCacheLabel = "ZONA ACTUAL (Z11-Z16 · ${layer.label})",
                 offlineMapCacheDone = 0,
                 offlineMapCacheTotal = totalExpected,
             )
         }
-        setStatus("MAP // Descargando zona detallada (Zoom 11-15)...")
+        setStatus("MAP // Descargando zona actual (Zoom 11-16) en ${layer.label}...")
         offlineCacheJob?.cancel()
         offlineCacheJob = viewModelScope.launch {
             OfflineMapHelper.cacheDetailedZone(
                 context = getApplication(),
                 lat = lat,
                 lon = lon,
+                layer = layer,
             ) { done, total ->
                 _uiState.update {
                     it.copy(
@@ -1562,8 +1596,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             val mb = bytes / (1024.0 * 1024.0)
-            appendLog(String.format(Locale.US, "Zona detallada guardada: %d teselas (%.1f MB).", count, mb))
-            setStatus(String.format(Locale.US, "MAP // Zona detallada guardada (%d teselas · %.1f MB).", count, mb))
+            appendLog(String.format(Locale.US, "Zona actual guardada (%s): %d teselas (%.1f MB).", layer.label, count, mb))
+            setStatus(String.format(Locale.US, "MAP // Zona actual guardada (%d teselas · %.1f MB).", count, mb))
         }
     }
 
@@ -1642,6 +1676,43 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(waypoints = updated) }
         viewModelScope.launch { repo.saveWaypoints(updated) }
         setStatus("MAP // Marcador '${wp.name}' fijado.")
+    }
+
+    fun saveDestinationAsWaypoint() {
+        val s = _uiState.value
+        val dLat = s.mapDestinationLat ?: return
+        val dLon = s.mapDestinationLon ?: return
+        haptic()
+        val label = (s.mapDestinationName ?: "BALIZA ${s.waypoints.size + 1}").take(32)
+        val alreadyExists = s.waypoints.any { wp ->
+            wp.lat != null && wp.lon != null &&
+                OfflineMapHelper.haversineKm(wp.lat, wp.lon, dLat, dLon) < 0.02f
+        }
+        if (alreadyExists) {
+            setStatus("MAP // Ese marcador ya está guardado.")
+            return
+        }
+        val wp = MapWaypoint(
+            id = "wp_${System.currentTimeMillis()}",
+            name = label,
+            xNorm = 0f,
+            yNorm = 0f,
+            type = "GUARDADO",
+            lat = dLat,
+            lon = dLon,
+        )
+        val updated = listOf(wp) + s.waypoints
+        _uiState.update { it.copy(waypoints = updated) }
+        viewModelScope.launch { repo.saveWaypoints(updated) }
+        setStatus("MAP // Marcador '$label' guardado en memoria local.")
+    }
+
+    fun deleteWaypoint(id: String) {
+        haptic()
+        val updated = _uiState.value.waypoints.filterNot { it.id == id }
+        _uiState.update { it.copy(waypoints = updated) }
+        viewModelScope.launch { repo.saveWaypoints(updated) }
+        setStatus("MAP // Marcador eliminado.")
     }
 
     // RADIO & Local Music Folders controls

@@ -71,11 +71,16 @@ enum class VaultMood(
     SARCASMO_SHOCK("SARCASMO / SHOCK", "SHOCK", R.drawable.vb_sarcasmo, "Lectura inesperada o estado atónito."),
 }
 
+enum class MapPrimaryMode(val label: String, val shortLabel: String) {
+    OFFLINE_LOCAL("MODO OFFLINE (PAÍS / LOCAL)", "MODO OFFLINE"),
+    WEB_GOOGLE_MAPS("MODO WEB (GOOGLE MAPS)", "MODO WEB (GMAPS)"),
+}
+
 enum class MapVisualStyle(val label: String, val defaultGreenFilter: Boolean) {
-    REAL_STREETS("REAL (CALLES)", false),
-    SATELLITE("SATELITAL", false),
     FALLOUT_76("FALLOUT 76", true),
     FALLOUT_3("FALLOUT 3", true),
+    REAL_STREETS("REAL (CALLES)", false),
+    SATELLITE("SATELITAL", false),
 }
 
 enum class PoiCategory(
@@ -298,8 +303,10 @@ data class PipUiState(
     val quests: List<QuestItem> = defaultQuests(),
     val notes: List<HoloNote> = defaultNotes(),
     val logs: List<LogEntry> = emptyList(),
+    val mapPrimaryMode: MapPrimaryMode = MapPrimaryMode.OFFLINE_LOCAL,
     val mapStyle: MapVisualStyle = MapVisualStyle.FALLOUT_3,
     val mapGreenFilterEnabled: Boolean = true,
+    val googleMapsGreenFilterEnabled: Boolean = false,
     val mapZoom: Float = 1.0f,
     val mapWebZoom: Int = 14,
     val preferWebMap: Boolean = true,

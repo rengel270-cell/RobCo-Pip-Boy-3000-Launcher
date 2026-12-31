@@ -1,17 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -48,8 +40,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Download
@@ -76,6 +70,7 @@ import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -84,7 +79,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,11 +106,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.MapPrimaryMode
 import com.example.data.MapSearchResult
 import com.example.data.MapSubTab
 import com.example.data.MapVisualStyle
@@ -128,10 +123,10 @@ import com.example.ui.components.PipProgressBar
 import com.example.ui.components.PipSubTabRow
 import com.example.ui.theme.LocalPipPalette
 import com.example.ui.theme.PhosphorPreset
-import java.io.FileInputStream
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.atan
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.pow
@@ -139,38 +134,16 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
-import org.json.JSONArray
-import org.json.JSONObject
 
 private const val DEFAULT_LAT = 8.1222
 private const val DEFAULT_LON = -63.5497
-
-private class PipMapJsBridge(
-    private val mainHandler: Handler,
-    private val onTapLatLon: (Double, Double) -> Unit,
-    private val onViewport: (Double, Double, Double, Double, Int) -> Unit,
-    private val onNavigatePoi: (Double, Double, String) -> Unit,
-) {
-    @JavascriptInterface
-    fun onMapTap(lat: Double, lon: Double) {
-        mainHandler.post { onTapLatLon(lat, lon) }
-    }
-
-    @JavascriptInterface
-    fun onViewportChanged(south: Double, west: Double, north: Double, east: Double, zoom: Int) {
-        mainHandler.post { onViewport(south, west, north, east, zoom) }
-    }
-
-    @JavascriptInterface
-    fun onNavigateToPoi(lat: Double, lon: Double, name: String) {
-        mainHandler.post { onNavigatePoi(lat, lon, name) }
-    }
-}
 
 @Composable
 fun MapScreen(
     state: PipUiState,
     onSelectSubTab: (MapSubTab) -> Unit,
+    onSelectMapPrimaryMode: (MapPrimaryMode) -> Unit,
+    onToggleGoogleMapsGreenFilter: () -> Unit,
     onSelectMapStyle: (MapVisualStyle) -> Unit,
     onToggleGreenFilter: () -> Unit,
     onTogglePreferWebMap: () -> Unit,
@@ -179,11 +152,12 @@ fun MapScreen(
     onPanMap: (Float, Float) -> Unit,
     onFitVenezuelaBounds: () -> Unit,
     onRecenter: () -> Unit,
-    onAddWaypoint: (Float, Float) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSearchPlaces: () -> Unit,
     onSelectSearchResult: (MapSearchResult) -> Unit,
     onSetDestination: (Double, Double) -> Unit,
+    onSaveDestinationAsWaypoint: () -> Unit,
+    onDeleteWaypoint: (String) -> Unit,
     onTraceOsrmRoute: () -> Unit,
     onClearMapRoute: () -> Unit,
     onViewportChanged: (Double, Double, Double, Double, Int) -> Unit,
@@ -223,6 +197,8 @@ fun MapScreen(
             when (state.mapSubTab) {
                 MapSubTab.LOCAL -> LocalRadarMapContent(
                     state = state,
+                    onSelectMapPrimaryMode = onSelectMapPrimaryMode,
+                    onToggleGoogleMapsGreenFilter = onToggleGoogleMapsGreenFilter,
                     onSelectMapStyle = onSelectMapStyle,
                     onToggleGreenFilter = onToggleGreenFilter,
                     onTogglePreferWebMap = onTogglePreferWebMap,
@@ -231,11 +207,12 @@ fun MapScreen(
                     onPanMap = onPanMap,
                     onFitVenezuelaBounds = onFitVenezuelaBounds,
                     onRecenter = onRecenter,
-                    onAddWaypoint = onAddWaypoint,
                     onSearchQueryChange = onSearchQueryChange,
                     onSearchPlaces = onSearchPlaces,
                     onSelectSearchResult = onSelectSearchResult,
                     onSetDestination = onSetDestination,
+                    onSaveDestinationAsWaypoint = onSaveDestinationAsWaypoint,
+                    onDeleteWaypoint = onDeleteWaypoint,
                     onTraceOsrmRoute = onTraceOsrmRoute,
                     onClearMapRoute = onClearMapRoute,
                     onViewportChanged = onViewportChanged,
@@ -270,10 +247,11 @@ fun MapScreen(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LocalRadarMapContent(
     state: PipUiState,
+    onSelectMapPrimaryMode: (MapPrimaryMode) -> Unit,
+    onToggleGoogleMapsGreenFilter: () -> Unit,
     onSelectMapStyle: (MapVisualStyle) -> Unit,
     onToggleGreenFilter: () -> Unit,
     onTogglePreferWebMap: () -> Unit,
@@ -282,11 +260,12 @@ private fun LocalRadarMapContent(
     onPanMap: (Float, Float) -> Unit,
     onFitVenezuelaBounds: () -> Unit,
     onRecenter: () -> Unit,
-    onAddWaypoint: (Float, Float) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSearchPlaces: () -> Unit,
     onSelectSearchResult: (MapSearchResult) -> Unit,
     onSetDestination: (Double, Double) -> Unit,
+    onSaveDestinationAsWaypoint: () -> Unit,
+    onDeleteWaypoint: (String) -> Unit,
     onTraceOsrmRoute: () -> Unit,
     onClearMapRoute: () -> Unit,
     onViewportChanged: (Double, Double, Double, Double, Int) -> Unit,
@@ -305,24 +284,9 @@ private fun LocalRadarMapContent(
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
     val t = state.telemetry
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-
-    var webMapFailed by remember { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var isWebHtmlLoaded by remember { mutableStateOf(false) }
-    var explicitRecenterTick by remember { mutableIntStateOf(0) }
-
-    val showWebLeaflet = state.preferWebMap && state.isOnline && !webMapFailed
-    val isFallout76 = state.mapStyle == MapVisualStyle.FALLOUT_76
-    val isFallout3 = state.mapStyle == MapVisualStyle.FALLOUT_3
-    val greenFilterOn = state.mapGreenFilterEnabled
-    val webZoomLevel = state.mapWebZoom
 
     val userLat = t.latitude ?: DEFAULT_LAT
     val userLon = t.longitude ?: DEFAULT_LON
-    val viewLat = state.mapFocusLat ?: userLat
-    val viewLon = state.mapFocusLon ?: userLon
-
     val hueDeg = when (state.settings.preset) {
         PhosphorPreset.GREEN -> 85
         PhosphorPreset.AMBER -> 10
@@ -331,6 +295,348 @@ private fun LocalRadarMapContent(
         PhosphorPreset.WHITE -> 0
     }
     val hexColor = state.settings.preset.hexLabel
+
+    // PRIMARY TOP SWITCH: 1. MODO OFFLINE (PAÍS / LOCAL)  |  2. MODO WEB (GOOGLE MAPS)
+    PipPanelBox(highlighted = true) {
+        Text(
+            text = "MODO PRINCIPAL DE MAPA",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mid,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MapPrimaryMode.entries.forEach { mode ->
+                val selected = state.mapPrimaryMode == mode
+                val icon = if (mode == MapPrimaryMode.OFFLINE_LOCAL) Icons.Filled.Map else Icons.Filled.Public
+                val testTag = if (mode == MapPrimaryMode.OFFLINE_LOCAL) {
+                    "btn_primary_mode_offline"
+                } else {
+                    "btn_primary_mode_gmaps"
+                }
+                Surface(
+                    onClick = { onSelectMapPrimaryMode(mode) },
+                    color = if (selected) primary else palette.soft,
+                    contentColor = if (selected) Color.Black else primary,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.5.dp, if (selected) primary else MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                        .testTag(testTag),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (mode == MapPrimaryMode.OFFLINE_LOCAL) {
+                                "MODO OFFLINE\n(PAÍS / LOCAL)"
+                            } else {
+                                "MODO WEB\n(GOOGLE MAPS)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.mapPrimaryMode == MapPrimaryMode.WEB_GOOGLE_MAPS) {
+        GoogleMapsWebModeSection(
+            state = state,
+            userLat = userLat,
+            userLon = userLon,
+            hueDeg = hueDeg,
+            onToggleGoogleMapsGreenFilter = onToggleGoogleMapsGreenFilter,
+            onSwitchToOfflineMode = { onSelectMapPrimaryMode(MapPrimaryMode.OFFLINE_LOCAL) },
+            onRecenter = onRecenter,
+            onOpenGoogleMapsApp = onOpenGoogleMapsRoute,
+            onOpenMotoMode = onOpenMotoMode,
+            onRequestLocation = onRequestLocation,
+        )
+    } else {
+        OfflineLocalMapModeSection(
+            state = state,
+            userLat = userLat,
+            userLon = userLon,
+            hueDeg = hueDeg,
+            hexColor = hexColor,
+            onSelectMapStyle = onSelectMapStyle,
+            onToggleGreenFilter = onToggleGreenFilter,
+            onTogglePreferWebMap = onTogglePreferWebMap,
+            onAdjustWebZoom = onAdjustWebZoom,
+            onAdjustZoom = onAdjustZoom,
+            onPanMap = onPanMap,
+            onFitVenezuelaBounds = onFitVenezuelaBounds,
+            onRecenter = onRecenter,
+            onSearchQueryChange = onSearchQueryChange,
+            onSearchPlaces = onSearchPlaces,
+            onSelectSearchResult = onSelectSearchResult,
+            onSetDestination = onSetDestination,
+            onSaveDestinationAsWaypoint = onSaveDestinationAsWaypoint,
+            onDeleteWaypoint = onDeleteWaypoint,
+            onTraceOsrmRoute = onTraceOsrmRoute,
+            onClearMapRoute = onClearMapRoute,
+            onViewportChanged = onViewportChanged,
+            onExplorePois = onExplorePois,
+            onTogglePoiCategory = onTogglePoiCategory,
+            onSelectAllPoiCategories = onSelectAllPoiCategories,
+            onNavigateToPoi = onNavigateToPoi,
+            onOpenGoogleMapsRoute = onOpenGoogleMapsRoute,
+            onCacheVenezuelaRegion = onCacheVenezuelaRegion,
+            onCacheDetailedZone = onCacheDetailedZone,
+            onCancelOfflineCache = onCancelOfflineCache,
+            onClearOfflineCache = onClearOfflineCache,
+            onOpenMotoMode = onOpenMotoMode,
+            onRequestLocation = onRequestLocation,
+        )
+    }
+}
+
+@Composable
+private fun GoogleMapsWebModeSection(
+    state: PipUiState,
+    userLat: Double,
+    userLon: Double,
+    hueDeg: Int,
+    onToggleGoogleMapsGreenFilter: () -> Unit,
+    onSwitchToOfflineMode: () -> Unit,
+    onRecenter: () -> Unit,
+    onOpenGoogleMapsApp: () -> Unit,
+    onOpenMotoMode: () -> Unit,
+    onRequestLocation: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val t = state.telemetry
+    var recenterTick by remember { mutableIntStateOf(0) }
+
+    // Compact controls: optional green filter (OFF by default), recenter GPS, and "ABRIR EN APP GMAPS"
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            onClick = onToggleGoogleMapsGreenFilter,
+            color = if (state.googleMapsGreenFilterEnabled) primary else Color(0xFF102216),
+            contentColor = if (state.googleMapsGreenFilterEnabled) Color.Black else Color(0xFF9DF7B8),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(
+                1.5.dp,
+                if (state.googleMapsGreenFilterEnabled) primary else MaterialTheme.colorScheme.outline,
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("btn_gmaps_green_filter"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Filled.ColorLens, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.googleMapsGreenFilterEnabled) "VERDE: ON" else "VERDE: OFF",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Surface(
+            onClick = {
+                recenterTick++
+                onRecenter()
+            },
+            color = palette.soft,
+            contentColor = primary,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, primary),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("btn_gmaps_recenter"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Filled.MyLocation, contentDescription = "Centrar en GPS", modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "CENTRAR",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Button(
+            onClick = onOpenGoogleMapsApp,
+            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .weight(1.3f)
+                .height(48.dp)
+                .testTag("btn_open_gmaps_native"),
+        ) {
+            Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "ABRIR EN APP GMAPS",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    if (!state.isOnline) {
+        PipPanelBox(highlighted = true) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "SIN INTERNET — USA MODO OFFLINE (PAÍS / LOCAL)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.bright,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = onSwitchToOfflineMode,
+                    colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Text("IR A OFFLINE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(380.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black)
+            .border(1.5.dp, primary, RoundedCornerShape(12.dp))
+            .testTag("gmaps_web_viewport"),
+    ) {
+        GoogleMapsWebViewport(
+            userLat = userLat,
+            userLon = userLon,
+            hasRealGpsFix = t.latitude != null,
+            greenFilterOn = state.googleMapsGreenFilterEnabled,
+            hueDeg = hueDeg,
+            nightMode = palette.isNightMode,
+            amoledSleepGuardEnabled = state.settings.amoledSleepGuardEnabled,
+            recenterTick = recenterTick,
+            onOpenNativeGmaps = onOpenGoogleMapsApp,
+        )
+
+        Surface(
+            color = Color.Black.copy(alpha = 0.78f),
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, primary),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp),
+        ) {
+            Text(
+                text = "GOOGLE MAPS WEB · ${if (state.googleMapsGreenFilterEnabled) "FILTRO VERDE" else "COLORES REALES"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = primary,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
+    }
+
+    MotoAndGpsStatusCards(
+        state = state,
+        userLat = userLat,
+        userLon = userLon,
+        modeTitle = "MODO WEB (GOOGLE MAPS)",
+        onOpenMotoMode = onOpenMotoMode,
+        onRequestLocation = onRequestLocation,
+    )
+}
+
+@Composable
+private fun OfflineLocalMapModeSection(
+    state: PipUiState,
+    userLat: Double,
+    userLon: Double,
+    hueDeg: Int,
+    hexColor: String,
+    onSelectMapStyle: (MapVisualStyle) -> Unit,
+    onToggleGreenFilter: () -> Unit,
+    onTogglePreferWebMap: () -> Unit,
+    onAdjustWebZoom: (Int) -> Unit,
+    onAdjustZoom: (Float) -> Unit,
+    onPanMap: (Float, Float) -> Unit,
+    onFitVenezuelaBounds: () -> Unit,
+    onRecenter: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSearchPlaces: () -> Unit,
+    onSelectSearchResult: (MapSearchResult) -> Unit,
+    onSetDestination: (Double, Double) -> Unit,
+    onSaveDestinationAsWaypoint: () -> Unit,
+    onDeleteWaypoint: (String) -> Unit,
+    onTraceOsrmRoute: () -> Unit,
+    onClearMapRoute: () -> Unit,
+    onViewportChanged: (Double, Double, Double, Double, Int) -> Unit,
+    onExplorePois: () -> Unit,
+    onTogglePoiCategory: (PoiCategory) -> Unit,
+    onSelectAllPoiCategories: () -> Unit,
+    onNavigateToPoi: (Double, Double, String) -> Unit,
+    onOpenGoogleMapsRoute: () -> Unit,
+    onCacheVenezuelaRegion: () -> Unit,
+    onCacheDetailedZone: () -> Unit,
+    onCancelOfflineCache: () -> Unit,
+    onClearOfflineCache: () -> Unit,
+    onOpenMotoMode: () -> Unit,
+    onRequestLocation: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    var leafletUnavailable by remember { mutableStateOf(false) }
+    var explicitRecenterTick by remember { mutableIntStateOf(0) }
+    var fitVenezuelaTick by remember { mutableIntStateOf(0) }
+    var zoomDeltaTick by remember { mutableIntStateOf(0) }
+    var pendingZoomDelta by remember { mutableIntStateOf(0) }
+    var poiZoomTick by remember { mutableIntStateOf(0) }
+
+    val showLeafletLocal = state.preferWebMap && !leafletUnavailable
+    val isFallout76 = state.mapStyle == MapVisualStyle.FALLOUT_76
+    val isFallout3 = state.mapStyle == MapVisualStyle.FALLOUT_3
+    val greenFilterOn = state.mapGreenFilterEnabled
+    val webZoomLevel = state.mapWebZoom
+
+    val viewLat = state.mapFocusLat ?: userLat
+    val viewLon = state.mapFocusLon ?: userLon
 
     val radarTransition = rememberInfiniteTransition(label = "radar")
     val sweepAngle by radarTransition.animateFloat(
@@ -343,97 +649,7 @@ private fun LocalRadarMapContent(
         label = "radar_sweep",
     )
 
-    // 1. Nominatim OpenStreetMap Place Search Bar
-    PipPanelBox {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = state.mapSearchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = {
-                    Text(
-                        "Buscar ciudad, sector o sitio...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mid,
-                    )
-                },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearchPlaces() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                    cursorColor = primary,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("input_map_search"),
-            )
-            Button(
-                onClick = onSearchPlaces,
-                enabled = !state.isSearchingPlaces && state.mapSearchQuery.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
-                modifier = Modifier
-                    .height(54.dp)
-                    .testTag("btn_map_search"),
-            ) {
-                Icon(Icons.Filled.Search, contentDescription = "Buscar lugar", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (state.isSearchingPlaces) "..." else "BUSCAR",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-
-        if (state.isSearchingPlaces) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "CONSULTANDO OPENSTREETMAP NOMINATIM...",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.bright,
-            )
-        } else if (state.mapSearchResults.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                state.mapSearchResults.forEachIndexed { idx, res ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                            .clickable { onSelectSearchResult(res) }
-                            .padding(horizontal = 8.dp, vertical = 10.dp)
-                            .testTag("map_search_result_$idx"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Filled.Place, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = res.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.bright,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${res.type} · ${String.format(Locale.US, "%.4f, %.4f", res.lat, res.lon)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.mid,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. 4-Mode Map Layer Selector + Quick "FILTRO VERDE: ON / OFF" Toggle
+    // 1. Visual Styles (FALLOUT 76, FALLOUT 3, REAL (CALLES), SATELITAL) + Green Filter + Country Bounds
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -443,10 +659,10 @@ private fun LocalRadarMapContent(
             items(MapVisualStyle.entries, key = { it.name }) { style ->
                 val selected = state.mapStyle == style
                 val icon = when (style) {
-                    MapVisualStyle.REAL_STREETS -> Icons.Filled.Map
-                    MapVisualStyle.SATELLITE -> Icons.Filled.SatelliteAlt
                     MapVisualStyle.FALLOUT_76 -> Icons.Filled.Terrain
                     MapVisualStyle.FALLOUT_3 -> Icons.Filled.Radar
+                    MapVisualStyle.REAL_STREETS -> Icons.Filled.Map
+                    MapVisualStyle.SATELLITE -> Icons.Filled.SatelliteAlt
                 }
                 Surface(
                     onClick = { onSelectMapStyle(style) },
@@ -475,7 +691,6 @@ private fun LocalRadarMapContent(
             }
         }
 
-        // Quick Green Filter ON/OFF + PAÍS / VENEZUELA + Web/Offline Toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -488,7 +703,7 @@ private fun LocalRadarMapContent(
                 shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.5.dp, if (greenFilterOn) primary else MaterialTheme.colorScheme.outline),
                 modifier = Modifier
-                    .weight(1.25f)
+                    .weight(1.1f)
                     .height(48.dp)
                     .testTag("btn_toggle_green_filter"),
             ) {
@@ -512,9 +727,7 @@ private fun LocalRadarMapContent(
             Surface(
                 onClick = {
                     onFitVenezuelaBounds()
-                    if (showWebLeaflet) {
-                        webViewRef?.evaluateJavascript("window.pipFitVenezuela && window.pipFitVenezuela();", null)
-                    }
+                    if (showLeafletLocal) fitVenezuelaTick++
                 },
                 color = palette.soft,
                 contentColor = primary,
@@ -544,7 +757,7 @@ private fun LocalRadarMapContent(
         }
     }
 
-    // 3. Map Mode + Zoom (5..20) + GPS Recenter + Explore POIs Controls
+    // 2. Renderer Switch (Leaflet Local Tiles vs Native Canvas) + Zoom (+/-) + "CENTRAR EN MÍ"
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -552,24 +765,24 @@ private fun LocalRadarMapContent(
     ) {
         OutlinedButton(
             onClick = {
-                webMapFailed = false
+                leafletUnavailable = false
                 onTogglePreferWebMap()
             },
             border = BorderStroke(1.dp, primary),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
             modifier = Modifier
-                .weight(1f)
+                .weight(0.95f)
                 .height(48.dp)
                 .testTag("btn_toggle_map_mode"),
         ) {
             Icon(
-                imageVector = if (showWebLeaflet) Icons.Filled.Public else Icons.Filled.Radar,
+                imageVector = if (showLeafletLocal) Icons.Filled.Map else Icons.Filled.Radar,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp),
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = if (showWebLeaflet) "WEB Z$webZoomLevel" else "OFFLINE",
+                text = if (showLeafletLocal) "LOCAL Z$webZoomLevel" else "CANVAS",
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
             )
@@ -577,9 +790,10 @@ private fun LocalRadarMapContent(
 
         Surface(
             onClick = {
-                if (showWebLeaflet) {
+                if (showLeafletLocal) {
                     onAdjustWebZoom(-1)
-                    webViewRef?.evaluateJavascript("window.pipZoomBy && window.pipZoomBy(-1);", null)
+                    pendingZoomDelta = -1
+                    zoomDeltaTick++
                 } else {
                     onAdjustZoom(-0.25f)
                 }
@@ -599,9 +813,10 @@ private fun LocalRadarMapContent(
 
         Surface(
             onClick = {
-                if (showWebLeaflet) {
+                if (showLeafletLocal) {
                     onAdjustWebZoom(1)
-                    webViewRef?.evaluateJavascript("window.pipZoomBy && window.pipZoomBy(1);", null)
+                    pendingZoomDelta = 1
+                    zoomDeltaTick++
                 } else {
                     onAdjustZoom(0.25f)
                 }
@@ -623,105 +838,31 @@ private fun LocalRadarMapContent(
             onClick = {
                 explicitRecenterTick++
                 onRecenter()
-                if (showWebLeaflet) {
-                    webViewRef?.evaluateJavascript("window.pipSetView && window.pipSetView($userLat, $userLon, 15);", null)
-                }
             },
             color = palette.soft,
             contentColor = primary,
             shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, primary),
             modifier = Modifier
-                .minimumInteractiveComponentSize()
+                .weight(1.25f)
                 .height(48.dp)
                 .testTag("btn_map_recenter"),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp),
+                modifier = Modifier.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Icon(Icons.Filled.MyLocation, contentDescription = "Centrar GPS", modifier = Modifier.size(16.dp))
-                Text("GPS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-
-    // 4. Live Leaflet Sync Effects (without disturbing user panning!)
-    LaunchedEffect(state.mapFocusLat, state.mapFocusLon, explicitRecenterTick, showWebLeaflet, isWebHtmlLoaded) {
-        if (showWebLeaflet && isWebHtmlLoaded) {
-            val fLat = state.mapFocusLat
-            val fLon = state.mapFocusLon
-            if (fLat != null && fLon != null) {
-                webViewRef?.evaluateJavascript(
-                    "window.pipSetView && window.pipSetView($fLat, $fLon, ${state.mapWebZoom});",
-                    null,
-                )
-            } else if (explicitRecenterTick > 0) {
-                webViewRef?.evaluateJavascript(
-                    "window.pipSetView && window.pipSetView($userLat, $userLon, 15);",
-                    null,
+                Icon(Icons.Filled.MyLocation, contentDescription = "Centrar en mí", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "CENTRAR EN MÍ",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-    }
-
-    LaunchedEffect(userLat, userLon, showWebLeaflet, isWebHtmlLoaded) {
-        if (showWebLeaflet && isWebHtmlLoaded) {
-            webViewRef?.evaluateJavascript(
-                "window.pipUpdateMarker && window.pipUpdateMarker($userLat, $userLon);",
-                null,
-            )
-        }
-    }
-
-    LaunchedEffect(
-        state.mapStyle,
-        greenFilterOn,
-        hueDeg,
-        hexColor,
-        palette.isNightMode,
-        showWebLeaflet,
-        isWebHtmlLoaded,
-    ) {
-        if (showWebLeaflet && isWebHtmlLoaded) {
-            val styleCode = state.mapStyle.name
-            webViewRef?.evaluateJavascript(
-                "window.pipApplyVisualStyle && window.pipApplyVisualStyle('$styleCode', $greenFilterOn, $hueDeg, '$hexColor', ${palette.isNightMode});",
-                null,
-            )
-        }
-    }
-
-    LaunchedEffect(
-        state.mapDestinationLat,
-        state.mapDestinationLon,
-        state.mapDestinationName,
-        state.routePoints,
-        showWebLeaflet,
-        isWebHtmlLoaded,
-        hexColor,
-    ) {
-        if (showWebLeaflet && isWebHtmlLoaded) {
-            val dLat = state.mapDestinationLat
-            val dLon = state.mapDestinationLon
-            if (dLat != null && dLon != null) {
-                val safeLabel = JSONObject.quote(state.mapDestinationName ?: "DESTINO")
-                webViewRef?.evaluateJavascript("window.pipSetDestination && window.pipSetDestination($dLat, $dLon, $safeLabel);", null)
-            } else {
-                webViewRef?.evaluateJavascript("window.pipClearDestination && window.pipClearDestination();", null)
-            }
-            val arr = JSONArray().apply {
-                state.routePoints.forEach { pt ->
-                    put(
-                        JSONArray().apply {
-                            put(pt.lat)
-                            put(pt.lon)
-                        },
-                    )
-                }
-            }
-            webViewRef?.evaluateJavascript("window.pipSetRoute && window.pipSetRoute($arr);", null)
         }
     }
 
@@ -729,121 +870,50 @@ private fun LocalRadarMapContent(
         state.mapPois.filter { it.category in state.selectedPoiCategories }
     }
 
-    LaunchedEffect(filteredPois, greenFilterOn, hexColor, userLat, userLon, showWebLeaflet, isWebHtmlLoaded) {
-        if (showWebLeaflet && isWebHtmlLoaded) {
-            val arr = JSONArray().apply {
-                filteredPois.forEach { p ->
-                    put(
-                        JSONObject().apply {
-                            put("id", p.id)
-                            put("name", p.name)
-                            put("catId", p.category.id)
-                            put("catLabel", p.category.label)
-                            put("sub", p.subtype)
-                            put("sym", p.category.badgeSymbol)
-                            put("col", p.category.colorHex)
-                            put("lat", p.lat)
-                            put("lon", p.lon)
-                        },
-                    )
-                }
-            }
-            webViewRef?.evaluateJavascript(
-                "window.pipSetPois && window.pipSetPois($arr, $greenFilterOn, '$hexColor', $userLat, $userLon);",
-                null,
-            )
-        }
-    }
-
-    // 5. Interactive Map Viewport
+    // 3. Offline Local Map Viewport (Strictly reads filesDir/osm_tiles/)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(310.dp)
+            .height(330.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (greenFilterOn) Color.Black else Color(0xFF0E1411))
             .border(1.5.dp, primary, RoundedCornerShape(12.dp))
             .testTag("map_radar_canvas"),
     ) {
-        if (showWebLeaflet) {
-            val baseHtml = remember {
-                buildLeafletHtml(
-                    initLat = viewLat,
-                    initLon = viewLon,
-                    initUserLat = userLat,
-                    initUserLon = userLon,
-                    initZoom = webZoomLevel,
-                    initStyle = state.mapStyle,
-                    initGreenFilter = greenFilterOn,
-                    initHueDeg = hueDeg,
-                    initHexColor = hexColor,
-                    initNightMode = palette.isNightMode,
-                )
-            }
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        keepScreenOn = !state.settings.amoledSleepGuardEnabled
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.cacheMode = if (state.isOnline) {
-                            WebSettings.LOAD_DEFAULT
-                        } else {
-                            WebSettings.LOAD_CACHE_ELSE_NETWORK
-                        }
-                        addJavascriptInterface(
-                            PipMapJsBridge(
-                                mainHandler = mainHandler,
-                                onTapLatLon = { tapLat, tapLon -> onSetDestination(tapLat, tapLon) },
-                                onViewport = { s, w, n, e, z -> onViewportChanged(s, w, n, e, z) },
-                                onNavigatePoi = { pLat, pLon, pName -> onNavigateToPoi(pLat, pLon, pName) },
-                            ),
-                            "PipAndroidBridge",
-                        )
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString() ?: return null
-                                val cachedFile = OfflineMapHelper.findCachedTile(ctx, reqUrl) ?: return null
-                                return runCatching {
-                                    WebResourceResponse("image/png", null, FileInputStream(cachedFile))
-                                }.getOrNull()
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                isWebHtmlLoaded = true
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?,
-                            ) {
-                                if (request?.isForMainFrame == true) {
-                                    webMapFailed = true
-                                }
-                            }
-                        }
-                        loadDataWithBaseURL("https://unpkg.com", baseHtml, "text/html", "UTF-8", null)
-                        webViewRef = this
-                    }
-                },
-                update = { webView ->
-                    webViewRef = webView
-                    webView.keepScreenOn = !state.settings.amoledSleepGuardEnabled
-                    webView.settings.cacheMode = if (state.isOnline) {
-                        WebSettings.LOAD_DEFAULT
-                    } else {
-                        WebSettings.LOAD_CACHE_ELSE_NETWORK
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
+        if (showLeafletLocal) {
+            OfflineLeafletWebViewport(
+                mainHandler = mainHandler,
+                viewLat = viewLat,
+                viewLon = viewLon,
+                userLat = userLat,
+                userLon = userLon,
+                webZoomLevel = webZoomLevel,
+                mapStyle = state.mapStyle,
+                greenFilterOn = greenFilterOn,
+                hueDeg = hueDeg,
+                hexColor = hexColor,
+                nightMode = palette.isNightMode,
+                amoledSleepGuardEnabled = state.settings.amoledSleepGuardEnabled,
+                isOnline = state.isOnline,
+                explicitRecenterTick = explicitRecenterTick,
+                fitVenezuelaTick = fitVenezuelaTick,
+                zoomDeltaTick = zoomDeltaTick,
+                pendingZoomDelta = pendingZoomDelta,
+                poiZoomTick = poiZoomTick,
+                mapFocusLat = state.mapFocusLat,
+                mapFocusLon = state.mapFocusLon,
+                destLat = state.mapDestinationLat,
+                destLon = state.mapDestinationLon,
+                destName = state.mapDestinationName,
+                routePoints = state.routePoints,
+                waypoints = state.waypoints,
+                filteredPois = filteredPois,
+                onLongPressLatLon = onSetDestination,
+                onViewportChanged = onViewportChanged,
+                onNavigateToPoi = onNavigateToPoi,
+                onLeafletUnavailable = { leafletUnavailable = true },
             )
 
-            // Tactical grid & radar reticle ONLY when green Fallout 3 style & green filter are ON
             if (isFallout3 && greenFilterOn) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
@@ -851,25 +921,24 @@ private fun LocalRadarMapContent(
                     val step = 36.dp.toPx()
                     var gx = cx % step
                     while (gx < size.width) {
-                        drawLine(primary.copy(alpha = 0.13f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                        drawLine(primary.copy(alpha = 0.12f), Offset(gx, 0f), Offset(gx, size.height), 1f)
                         gx += step
                     }
                     var gy = cy % step
                     while (gy < size.height) {
-                        drawLine(primary.copy(alpha = 0.13f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                        drawLine(primary.copy(alpha = 0.12f), Offset(0f, gy), Offset(size.width, gy), 1f)
                         gy += step
                     }
                     val radarR = size.minDimension * 0.36f
-                    drawCircle(primary.copy(alpha = 0.28f), radius = radarR, center = Offset(cx, cy), style = Stroke(1.2.dp.toPx()))
-                    drawCircle(primary.copy(alpha = 0.18f), radius = radarR * 0.5f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
+                    drawCircle(primary.copy(alpha = 0.24f), radius = radarR, center = Offset(cx, cy), style = Stroke(1.2.dp.toPx()))
                     rotate(degrees = sweepAngle, pivot = Offset(cx, cy)) {
-                        drawLine(primary.copy(alpha = 0.4f), Offset(cx, cy), Offset(cx + radarR, cy), 1.5.dp.toPx())
+                        drawLine(primary.copy(alpha = 0.36f), Offset(cx, cy), Offset(cx + radarR, cy), 1.5.dp.toPx())
                     }
                 }
             }
 
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
+                color = Color.Black.copy(alpha = 0.80f),
                 shape = RoundedCornerShape(4.dp),
                 border = BorderStroke(1.dp, primary),
                 modifier = Modifier
@@ -877,494 +946,39 @@ private fun LocalRadarMapContent(
                     .padding(8.dp),
             ) {
                 Text(
-                    text = "${state.mapStyle.label} · Z$webZoomLevel · ${if (greenFilterOn) "FÓSFORO" else "COLOR REAL"}",
+                    text = "SOLO CACHÉ LOCAL · ${state.mapStyle.label} · Z$webZoomLevel",
                     style = MaterialTheme.typography.labelSmall,
                     color = primary,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                 )
             }
         } else {
-            val ctx = LocalContext.current
-            val preferredZoom = state.mapWebZoom.coerceIn(6, 15)
-            val offlineSelection = remember(
-                viewLat,
-                viewLon,
-                preferredZoom,
-                state.cachedOfflineTileCount,
-            ) {
-                val candidateZooms = (listOf(preferredZoom, 14, 13, 12, 11, 10, 9, 8, 7, 6)).distinct()
-                var chosenZoom = preferredZoom
-                var foundTiles = emptyList<Triple<Int, Int, ImageBitmap>>()
-                for (zTry in candidateZooms) {
-                    val (cxTile, cyTile) = OfflineMapHelper.latLonToTile(viewLat, viewLon, zTry)
-                    val list = mutableListOf<Triple<Int, Int, ImageBitmap>>()
-                    for (dx in -2..2) {
-                        for (dy in -2..2) {
-                            val tx = cxTile + dx
-                            val ty = cyTile + dy
-                            val f = OfflineMapHelper.getTileFile(ctx, zTry, tx, ty)
-                            if (f != null) {
-                                val bmp = BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
-                                if (bmp != null) {
-                                    list += Triple(dx, dy, bmp)
-                                }
-                            }
-                        }
-                    }
-                    if (list.isNotEmpty()) {
-                        chosenZoom = zTry
-                        foundTiles = list
-                        break
-                    }
-                }
-                Pair(chosenZoom, foundTiles)
-            }
-            val offlineZoom = offlineSelection.first
-            val cachedTiles = offlineSelection.second
-
-            val tileTintFilter = remember(primary, isFallout76, greenFilterOn) {
-                if (!greenFilterOn) {
-                    null
-                } else {
-                    val gain = if (isFallout76) 0.92f else 1.05f
-                    val r = primary.red * gain
-                    val g = primary.green * gain
-                    val b = primary.blue * gain
-                    ColorFilter.colorMatrix(
-                        ColorMatrix(
-                            floatArrayOf(
-                                -0.25f * r, -0.50f * r, -0.15f * r, 0f, r * 235f,
-                                -0.25f * g, -0.50f * g, -0.15f * g, 0f, g * 235f,
-                                -0.25f * b, -0.50f * b, -0.15f * b, 0f, b * 235f,
-                                0f, 0f, 0f, if (isFallout76) 0.72f else 0.62f, 0f,
-                            ),
-                        ),
-                    )
-                }
-            }
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            onPanMap(dragAmount.x / size.width, dragAmount.y / size.height)
-                        }
-                    }
-                    .pointerInput(viewLat, viewLon, offlineZoom, state.mapZoom, state.mapPanX, state.mapPanY) {
-                        detectTapGestures { offset ->
-                            val cx = size.width / 2f + state.mapPanX * size.width * 0.5f
-                            val cy = size.height / 2f + state.mapPanY * size.height * 0.5f
-                            val tilePx = 180.dp.toPx() * state.mapZoom
-                            val n = 2.0.pow(offlineZoom)
-                            val latRad = Math.toRadians(viewLat.coerceIn(-85.0511, 85.0511))
-                            val exactCenterX = (viewLon + 180.0) / 360.0 * n
-                            val exactCenterY = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
-                            val tappedTileX = exactCenterX + (offset.x - cx) / tilePx
-                            val tappedTileY = exactCenterY + (offset.y - cy) / tilePx
-                            val tapLon = (tappedTileX / n) * 360.0 - 180.0
-                            val nPi = PI - 2.0 * PI * (tappedTileY / n)
-                            val tapLat = Math.toDegrees(atan(sinh(nPi)))
-
-                            onSetDestination(tapLat, tapLon)
-                            val normX = ((offset.x / size.width) - 0.5f) * 2f / state.mapZoom - state.mapPanX
-                            val normY = ((offset.y / size.height) - 0.5f) * 2f / state.mapZoom - state.mapPanY
-                            onAddWaypoint(normX, normY)
-                        }
-                    },
-            ) {
-                val cx = size.width / 2f + state.mapPanX * size.width * 0.5f
-                val cy = size.height / 2f + state.mapPanY * size.height * 0.5f
-                val radius = (size.minDimension * 0.45f) * state.mapZoom
-                val tilePxFloat = 180.dp.toPx() * state.mapZoom
-                val n = 2.0.pow(offlineZoom)
-                val latRad = Math.toRadians(viewLat.coerceIn(-85.0511, 85.0511))
-                val exactTileX = (viewLon + 180.0) / 360.0 * n
-                val exactTileY = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
-
-                fun latLonToCanvasOffset(pLat: Double, pLon: Double): Offset {
-                    val pRad = Math.toRadians(pLat.coerceIn(-85.0511, 85.0511))
-                    val ptx = (pLon + 180.0) / 360.0 * n
-                    val pty = (1.0 - ln(tan(pRad) + 1.0 / cos(pRad)) / PI) / 2.0 * n
-                    return Offset(
-                        cx + ((ptx - exactTileX) * tilePxFloat).toFloat(),
-                        cy + ((pty - exactTileY) * tilePxFloat).toFloat(),
-                    )
-                }
-
-                if (cachedTiles.isNotEmpty()) {
-                    val (baseTx, baseTy) = OfflineMapHelper.latLonToTile(viewLat, viewLon, offlineZoom)
-                    val fracX = (exactTileX - baseTx).toFloat()
-                    val fracY = (exactTileY - baseTy).toFloat()
-                    val tilePx = tilePxFloat.roundToInt().coerceAtLeast(64)
-
-                    cachedTiles.forEach { (dx, dy, bmp) ->
-                        val left = (cx + (dx - fracX) * tilePx).roundToInt()
-                        val top = (cy + (dy - fracY) * tilePx).roundToInt()
-                        drawImage(
-                            image = bmp,
-                            dstOffset = IntOffset(left, top),
-                            dstSize = IntSize(tilePx, tilePx),
-                            colorFilter = tileTintFilter,
-                        )
-                    }
-                }
-
-                if (greenFilterOn || cachedTiles.isEmpty()) {
-                    val gridStep = 28.dp.toPx() * state.mapZoom
-                    var gx = cx % gridStep
-                    while (gx < size.width) {
-                        drawLine(primary.copy(alpha = 0.14f), Offset(gx, 0f), Offset(gx, size.height), 1f)
-                        gx += gridStep
-                    }
-                    var gy = cy % gridStep
-                    while (gy < size.height) {
-                        drawLine(primary.copy(alpha = 0.14f), Offset(0f, gy), Offset(size.width, gy), 1f)
-                        gy += gridStep
-                    }
-                    val ringCount = if (isFallout76) 5 else 3
-                    for (ring in 1..ringCount) {
-                        drawCircle(
-                            color = primary.copy(alpha = if (isFallout76) 0.34f else 0.25f),
-                            radius = radius * (ring / ringCount.toFloat()),
-                            center = Offset(cx, cy),
-                            style = Stroke(width = if (isFallout76 && ring % 2 == 0) 2.dp.toPx() else 1.2.dp.toPx()),
-                        )
-                    }
-                }
-
-                // Draw cached POIs clipped inside canvas margin
-                val margin = 10.dp.toPx()
-                filteredPois.take(150).forEach { poi ->
-                    val pos = latLonToCanvasOffset(poi.lat, poi.lon)
-                    if (pos.x in margin..(size.width - margin) && pos.y in margin..(size.height - margin)) {
-                        val poiColor = if (greenFilterOn) primary else parseHexColor(poi.category.colorHex, primary)
-                        drawCircle(color = Color.Black, radius = 5.5.dp.toPx(), center = pos)
-                        drawCircle(color = poiColor, radius = 4.dp.toPx(), center = pos)
-                    }
-                }
-
-                // Draw OSRM Real Route Polyline on Offline Map
-                if (state.routePoints.size >= 2) {
-                    val routePath = Path()
-                    state.routePoints.forEachIndexed { idx, pt ->
-                        val pos = latLonToCanvasOffset(pt.lat, pt.lon)
-                        if (idx == 0) routePath.moveTo(pos.x, pos.y) else routePath.lineTo(pos.x, pos.y)
-                    }
-                    drawPath(
-                        path = routePath,
-                        color = palette.bright.copy(alpha = 0.35f),
-                        style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                    )
-                    drawPath(
-                        path = routePath,
-                        color = primary,
-                        style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                    )
-                }
-
-                if (greenFilterOn) {
-                    rotate(degrees = sweepAngle, pivot = Offset(cx, cy)) {
-                        drawArc(
-                            brush = Brush.sweepGradient(
-                                0f to Color.Transparent,
-                                0.75f to Color.Transparent,
-                                1f to primary.copy(alpha = 0.32f),
-                                center = Offset(cx, cy),
-                            ),
-                            startAngle = 0f,
-                            sweepAngle = 55f,
-                            useCenter = true,
-                            topLeft = Offset(cx - radius, cy - radius),
-                            size = Size(radius * 2f, radius * 2f),
-                        )
-                        drawLine(
-                            color = primary.copy(alpha = 0.8f),
-                            start = Offset(cx, cy),
-                            end = Offset(cx + radius, cy),
-                            strokeWidth = 2.dp.toPx(),
-                        )
-                    }
-                }
-
-                // Destination marker
-                val dLat = state.mapDestinationLat
-                val dLon = state.mapDestinationLon
-                if (dLat != null && dLon != null) {
-                    val destPos = latLonToCanvasOffset(dLat, dLon)
-                    drawCircle(color = palette.bright, radius = 7.dp.toPx(), center = destPos)
-                    drawCircle(
-                        color = primary,
-                        radius = 13.dp.toPx(),
-                        center = destPos,
-                        style = Stroke(width = 2.dp.toPx()),
-                    )
-                    drawLine(primary, Offset(destPos.x - 16.dp.toPx(), destPos.y), Offset(destPos.x + 16.dp.toPx(), destPos.y), 1.5.dp.toPx())
-                    drawLine(primary, Offset(destPos.x, destPos.y - 16.dp.toPx()), Offset(destPos.x, destPos.y + 16.dp.toPx()), 1.5.dp.toPx())
-                }
-
-                // Live user marker
-                val userPos = latLonToCanvasOffset(userLat, userLon)
-                val playerPath = Path().apply {
-                    moveTo(userPos.x, userPos.y - 8.dp.toPx())
-                    lineTo(userPos.x + 6.dp.toPx(), userPos.y + 6.dp.toPx())
-                    lineTo(userPos.x, userPos.y + 2.dp.toPx())
-                    lineTo(userPos.x - 6.dp.toPx(), userPos.y + 6.dp.toPx())
-                    close()
-                }
-                drawPath(playerPath, color = palette.bright)
-            }
-
-            Surface(
-                color = Color.Black.copy(alpha = 0.8f),
-                shape = RoundedCornerShape(4.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp),
-            ) {
-                Text(
-                    text = if (cachedTiles.isNotEmpty()) {
-                        "OSM OFFLINE Z$offlineZoom (${cachedTiles.size} TILES · ${filteredPois.size} POIs)"
-                    } else {
-                        "RADAR OFFLINE (${state.mapStyle.label}) · ${filteredPois.size} POIs CACHÉ"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.bright,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                )
-            }
+            OfflineCanvasMapViewport(
+                state = state,
+                viewLat = viewLat,
+                viewLon = viewLon,
+                userLat = userLat,
+                userLon = userLon,
+                isFallout76 = isFallout76,
+                greenFilterOn = greenFilterOn,
+                sweepAngle = sweepAngle,
+                filteredPois = filteredPois,
+                onPanMap = onPanMap,
+                onSetDestination = onSetDestination,
+            )
         }
     }
 
-    // 6. Overpass POI Exploration & Multi-Select Category Filter Bar
-    PipPanelBox(highlighted = state.isFetchingPois || filteredPois.isNotEmpty()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("PUNTOS DE INTERÉS (OVERPASS OSM)", style = MaterialTheme.typography.titleSmall, color = primary)
-                Text(
-                    text = "${state.poiStatusLabel} · VISIBLES: ${filteredPois.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mid,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = onExplorePois,
-                enabled = !state.isFetchingPois,
-                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("btn_explore_pois"),
-            ) {
-                Icon(Icons.Filled.TravelExplore, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (state.isFetchingPois) "BUSCANDO..." else "EXPLORAR ZONA (POI)",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        val allSelected = state.selectedPoiCategories.size == PoiCategory.entries.size
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            item(key = "poi_filter_all") {
-                Surface(
-                    onClick = onSelectAllPoiCategories,
-                    color = if (allSelected) primary else palette.soft,
-                    contentColor = if (allSelected) Color.Black else primary,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (allSelected) primary else MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("chip_poi_all"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Filled.FilterAlt, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = "TODAS",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-
-            items(PoiCategory.entries, key = { it.name }) { category ->
-                val active = category in state.selectedPoiCategories
-                val catColor = if (greenFilterOn) primary else parseHexColor(category.colorHex, primary)
-                val catIcon = poiCategoryIcon(category)
-                Surface(
-                    onClick = { onTogglePoiCategory(category) },
-                    color = if (active) catColor else Color.Black,
-                    contentColor = if (active) Color.Black else catColor,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.5.dp, if (active) catColor else catColor.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("chip_poi_${category.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(catIcon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = category.shortLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // 7. Destination + Real OSRM Route + Google Maps Panel
-    PipPanelBox(highlighted = state.mapDestinationLat != null || state.routePoints.isNotEmpty()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("RUTA OSRM & DESTINO", style = MaterialTheme.typography.titleSmall, color = primary)
-            if (state.mapDestinationLat != null) {
-                Surface(
-                    onClick = onClearMapRoute,
-                    color = palette.soft,
-                    contentColor = primary,
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("btn_map_clear_route"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Text("LIMPIAR", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(4.dp))
-
-        Text(
-            text = if (state.mapDestinationLat != null && state.mapDestinationLon != null) {
-                "DESTINO: ${state.mapDestinationName ?: "MARCADO"} (${String.format(Locale.US, "%.4f, %.4f", state.mapDestinationLat, state.mapDestinationLon)})"
-            } else {
-                "Toca cualquier punto/POI del mapa o busca un lugar arriba para fijar tu DESTINO."
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = if (state.mapDestinationLat != null) palette.bright else palette.mid,
-        )
-
-        if (state.routeDistanceKm != null && state.routeDurationMin != null) {
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, primary, RoundedCornerShape(6.dp))
-                    .background(palette.soft.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = String.format(Locale.US, "DISTANCIA: %.1f km", state.routeDistanceKm),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = primary,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Text(
-                    text = "TIEMPO EST.: ${state.routeDurationMin} min",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.bright,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Button(
-                onClick = onTraceOsrmRoute,
-                enabled = state.mapDestinationLat != null && !state.isRoutingOsrm,
-                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("btn_map_trace_osrm"),
-            ) {
-                Icon(Icons.Filled.AltRoute, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = if (state.isRoutingOsrm) "TRAZANDO..." else "TRAZAR RUTA",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-            }
-
-            OutlinedButton(
-                onClick = onOpenGoogleMapsRoute,
-                border = BorderStroke(1.dp, primary),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("btn_map_google_route"),
-            ) {
-                Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "GOOGLE MAPS",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-
-    // 8. Dual Offline Tile Downloader (Venezuela Country Z6-10 + Detailed Zone Z11-15) + Cache MB + Clear
+    // 4. Real Offline Tile Cache Downloads (Country Z6-10 + Detailed Zone Z11-16)
     val cacheMb = state.cachedOfflineBytes / (1024.0 * 1024.0)
+    val activeLayer = OfflineMapHelper.layerForStyle(state.mapStyle)
     PipPanelBox(highlighted = state.isCachingOfflineMap || state.cachedOfflineTileCount > 0) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("MAPA OFFLINE POR REGIÓN", style = MaterialTheme.typography.titleSmall, color = primary)
+            Text("DESCARGA OFFLINE LOCAL", style = MaterialTheme.typography.titleSmall, color = primary)
             Text(
                 text = String.format(Locale.US, "%.1f MB (%d TILES)", cacheMb, state.cachedOfflineTileCount),
                 style = MaterialTheme.typography.labelSmall,
@@ -1390,7 +1004,7 @@ private fun LocalRadarMapContent(
                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "DESCARGAR PAÍS / REGIÓN (VENEZUELA - CARRETERAS)",
+                    text = "DESCARGAR PAÍS / VENEZUELA (ZOOM 6-10)",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1411,7 +1025,7 @@ private fun LocalRadarMapContent(
                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "DESCARGAR ZONA DETALLADA (ZOOM 11-15)",
+                    text = "DESCARGAR ZONA DETALLADA (ZOOM 11-16 · ${activeLayer.dirName.uppercase(Locale.ROOT)})",
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1470,7 +1084,723 @@ private fun LocalRadarMapContent(
         }
     }
 
-    // 9. Moto Mode / Live Tachometer Quick Launch
+    // 5. Compact Destination Card (Long-Press or Search Result)
+    val destLat = state.mapDestinationLat
+    val destLon = state.mapDestinationLon
+    if (destLat != null && destLon != null) {
+        DestinationActionCard(
+            state = state,
+            userLat = userLat,
+            userLon = userLon,
+            destLat = destLat,
+            destLon = destLon,
+            onTraceOsrmRoute = onTraceOsrmRoute,
+            onSaveDestinationAsWaypoint = onSaveDestinationAsWaypoint,
+            onClearMapRoute = onClearMapRoute,
+            onOpenGoogleMapsRoute = onOpenGoogleMapsRoute,
+        )
+    }
+
+    // 6. Saved Markers List (Marcadores Guardados)
+    if (state.waypoints.isNotEmpty()) {
+        PipPanelBox {
+            Text(
+                text = "MARCADORES GUARDADOS (${state.waypoints.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = primary,
+            )
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                state.waypoints.take(6).forEach { wp ->
+                    val wLat = wp.lat ?: (userLat - wp.yNorm * 0.012)
+                    val wLon = wp.lon ?: (userLon + wp.xNorm * 0.012)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                            .clickable { onNavigateToPoi(wLat, wLon, wp.name) }
+                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "◆ ${wp.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.bright,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${wp.type} · ${String.format(Locale.US, "%.4f, %.4f", wLat, wLon)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mid,
+                            )
+                        }
+                        IconButton(onClick = { onDeleteWaypoint(wp.id) }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "Eliminar marcador ${wp.name}",
+                                tint = palette.mid,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Nominatim Place Search Bar (Venezuela)
+    PipPanelBox {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = state.mapSearchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = {
+                    Text(
+                        "Buscar ciudad, sector o sitio...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mid,
+                    )
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearchPlaces() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    cursorColor = primary,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("input_map_search"),
+            )
+            Button(
+                onClick = onSearchPlaces,
+                enabled = !state.isSearchingPlaces && state.mapSearchQuery.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .height(54.dp)
+                    .testTag("btn_map_search"),
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = "Buscar lugar", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.isSearchingPlaces) "..." else "BUSCAR",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        if (state.isSearchingPlaces) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "BUSCANDO EN OPENSTREETMAP (VENEZUELA)...",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.bright,
+            )
+        } else if (state.mapSearchResults.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                state.mapSearchResults.forEachIndexed { idx, res ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                            .clickable { onSelectSearchResult(res) }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                            .testTag("map_search_result_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.Place, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = res.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.bright,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${res.type} · ${String.format(Locale.US, "%.4f, %.4f", res.lat, res.lon)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mid,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 8. Overpass API POI Explorer + Category Filter Bar
+    PipPanelBox(highlighted = state.isFetchingPois || filteredPois.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("PUNTOS DE INTERÉS (OVERPASS OSM)", style = MaterialTheme.typography.titleSmall, color = primary)
+                Text(
+                    text = "${state.poiStatusLabel} · FILTRADOS: ${filteredPois.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = {
+                    if (showLeafletLocal && webZoomLevel < 13) {
+                        poiZoomTick++
+                    } else {
+                        onExplorePois()
+                    }
+                },
+                enabled = !state.isFetchingPois,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("btn_explore_pois"),
+            ) {
+                Icon(Icons.Filled.TravelExplore, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.isFetchingPois) "BUSCANDO..." else "EXPLORAR ZONA (POI)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        val allSelected = state.selectedPoiCategories.size == PoiCategory.entries.size
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item(key = "poi_filter_all") {
+                Surface(
+                    onClick = onSelectAllPoiCategories,
+                    color = if (allSelected) primary else palette.soft,
+                    contentColor = if (allSelected) Color.Black else primary,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (allSelected) primary else MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("chip_poi_all"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Filled.FilterAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text("TODAS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            items(PoiCategory.entries, key = { it.name }) { category ->
+                val active = category in state.selectedPoiCategories
+                val catColor = if (greenFilterOn) primary else parseHexColor(category.colorHex, primary)
+                val catIcon = poiCategoryIcon(category)
+                Surface(
+                    onClick = { onTogglePoiCategory(category) },
+                    color = if (active) catColor else Color.Black,
+                    contentColor = if (active) Color.Black else catColor,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.5.dp, if (active) catColor else catColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("chip_poi_${category.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(catIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = category.shortLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    MotoAndGpsStatusCards(
+        state = state,
+        userLat = userLat,
+        userLon = userLon,
+        modeTitle = "MODO OFFLINE (${state.mapStyle.label})",
+        onOpenMotoMode = onOpenMotoMode,
+        onRequestLocation = onRequestLocation,
+    )
+}
+
+@Composable
+private fun OfflineCanvasMapViewport(
+    state: PipUiState,
+    viewLat: Double,
+    viewLon: Double,
+    userLat: Double,
+    userLon: Double,
+    isFallout76: Boolean,
+    greenFilterOn: Boolean,
+    sweepAngle: Float,
+    filteredPois: List<com.example.data.MapPoi>,
+    onPanMap: (Float, Float) -> Unit,
+    onSetDestination: (Double, Double) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val preferredZoom = state.mapWebZoom.coerceIn(6, 16)
+    val cacheLayer = OfflineMapHelper.layerForStyle(state.mapStyle)
+
+    val offlineTilesResult = remember(
+        viewLat,
+        viewLon,
+        preferredZoom,
+        cacheLayer,
+        state.cachedOfflineTileCount,
+    ) {
+        val candidateZooms = (listOf(preferredZoom, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6)).distinct()
+        var chosenZoom = preferredZoom
+        val loadedMap = mutableMapOf<Pair<Int, Int>, ImageBitmap>()
+        for (zTry in candidateZooms) {
+            val (cxTile, cyTile) = OfflineMapHelper.latLonToTile(viewLat, viewLon, zTry)
+            var anyFound = false
+            for (dx in -4..4) {
+                for (dy in -4..4) {
+                    val tx = cxTile + dx
+                    val ty = cyTile + dy
+                    val f = OfflineMapHelper.getTileFile(ctx, cacheLayer, zTry, tx, ty)
+                    if (f != null) {
+                        val bmp = BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                        if (bmp != null) {
+                            loadedMap[dx to dy] = bmp
+                            anyFound = true
+                        }
+                    }
+                }
+            }
+            if (anyFound) {
+                chosenZoom = zTry
+                break
+            }
+        }
+        Pair(chosenZoom, loadedMap)
+    }
+    val offlineZoom = offlineTilesResult.first
+    val cachedTileMap = offlineTilesResult.second
+
+    val tileTintFilter = remember(primary, isFallout76, greenFilterOn) {
+        if (!greenFilterOn) {
+            null
+        } else {
+            val gain = if (isFallout76) 0.92f else 1.05f
+            val r = primary.red * gain
+            val g = primary.green * gain
+            val b = primary.blue * gain
+            ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        -0.25f * r, -0.50f * r, -0.15f * r, 0f, r * 235f,
+                        -0.25f * g, -0.50f * g, -0.15f * g, 0f, g * 235f,
+                        -0.25f * b, -0.50f * b, -0.15f * b, 0f, b * 235f,
+                        0f, 0f, 0f, if (isFallout76) 0.72f else 0.62f, 0f,
+                    ),
+                ),
+            )
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onPanMap(dragAmount.x / size.width, dragAmount.y / size.height)
+                    }
+                }
+                .pointerInput(viewLat, viewLon, offlineZoom, state.mapZoom, state.mapPanX, state.mapPanY) {
+                    detectTapGestures(
+                        onLongPress = { offset ->
+                            val cx = size.width / 2f + state.mapPanX * size.width * 0.5f
+                            val cy = size.height / 2f + state.mapPanY * size.height * 0.5f
+                            val tilePx = 180.dp.toPx() * state.mapZoom
+                            val n = 2.0.pow(offlineZoom)
+                            val latRad = Math.toRadians(viewLat.coerceIn(-85.0511, 85.0511))
+                            val exactCenterX = (viewLon + 180.0) / 360.0 * n
+                            val exactCenterY = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
+                            val tappedTileX = exactCenterX + (offset.x - cx) / tilePx
+                            val tappedTileY = exactCenterY + (offset.y - cy) / tilePx
+                            val tapLon = (tappedTileX / n) * 360.0 - 180.0
+                            val nPi = PI - 2.0 * PI * (tappedTileY / n)
+                            val tapLat = Math.toDegrees(atan(sinh(nPi)))
+                            onSetDestination(tapLat, tapLon)
+                        },
+                    )
+                },
+        ) {
+            val cx = size.width / 2f + state.mapPanX * size.width * 0.5f
+            val cy = size.height / 2f + state.mapPanY * size.height * 0.5f
+            val radius = (size.minDimension * 0.45f) * state.mapZoom
+            val tilePxFloat = 180.dp.toPx() * state.mapZoom
+            val n = 2.0.pow(offlineZoom)
+            val latRad = Math.toRadians(viewLat.coerceIn(-85.0511, 85.0511))
+            val exactTileX = (viewLon + 180.0) / 360.0 * n
+            val exactTileY = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
+
+            fun latLonToCanvasOffset(pLat: Double, pLon: Double): Offset {
+                val pRad = Math.toRadians(pLat.coerceIn(-85.0511, 85.0511))
+                val ptx = (pLon + 180.0) / 360.0 * n
+                val pty = (1.0 - ln(tan(pRad) + 1.0 / cos(pRad)) / PI) / 2.0 * n
+                return Offset(
+                    cx + ((ptx - exactTileX) * tilePxFloat).toFloat(),
+                    cy + ((pty - exactTileY) * tilePxFloat).toFloat(),
+                )
+            }
+
+            if (cachedTileMap.isNotEmpty()) {
+                val (baseTx, baseTy) = OfflineMapHelper.latLonToTile(viewLat, viewLon, offlineZoom)
+                val fracX = (exactTileX - baseTx).toFloat()
+                val fracY = (exactTileY - baseTy).toFloat()
+                val tilePx = tilePxFloat.roundToInt().coerceAtLeast(64)
+                val colsHalf = ceil(size.width / tilePxFloat).toInt().coerceIn(2, 4)
+                val rowsHalf = ceil(size.height / tilePxFloat).toInt().coerceIn(2, 4)
+
+                for (dx in -colsHalf..colsHalf) {
+                    for (dy in -rowsHalf..rowsHalf) {
+                        val bmp = cachedTileMap[dx to dy] ?: continue
+                        val left = (cx + (dx - fracX) * tilePx).roundToInt()
+                        val top = (cy + (dy - fracY) * tilePx).roundToInt()
+                        drawImage(
+                            image = bmp,
+                            dstOffset = IntOffset(left, top),
+                            dstSize = IntSize(tilePx, tilePx),
+                            colorFilter = tileTintFilter,
+                        )
+                    }
+                }
+            }
+
+            if (greenFilterOn || cachedTileMap.isEmpty()) {
+                val gridStep = 28.dp.toPx() * state.mapZoom
+                var gx = cx % gridStep
+                while (gx < size.width) {
+                    drawLine(primary.copy(alpha = 0.14f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                    gx += gridStep
+                }
+                var gy = cy % gridStep
+                while (gy < size.height) {
+                    drawLine(primary.copy(alpha = 0.14f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                    gy += gridStep
+                }
+                val ringCount = if (isFallout76) 5 else 3
+                for (ring in 1..ringCount) {
+                    drawCircle(
+                        color = primary.copy(alpha = if (isFallout76) 0.34f else 0.25f),
+                        radius = radius * (ring / ringCount.toFloat()),
+                        center = Offset(cx, cy),
+                        style = Stroke(width = if (isFallout76 && ring % 2 == 0) 2.dp.toPx() else 1.2.dp.toPx()),
+                    )
+                }
+            }
+
+            val margin = 12.dp.toPx()
+            filteredPois.take(180).forEach { poi ->
+                val pos = latLonToCanvasOffset(poi.lat, poi.lon)
+                if (pos.x in margin..(size.width - margin) && pos.y in margin..(size.height - margin)) {
+                    val poiColor = if (greenFilterOn) primary else parseHexColor(poi.category.colorHex, primary)
+                    drawCircle(color = Color.Black, radius = 5.5.dp.toPx(), center = pos)
+                    drawCircle(color = poiColor, radius = 4.dp.toPx(), center = pos)
+                }
+            }
+
+            // Saved markers (waypoints)
+            state.waypoints.forEach { wp ->
+                val wLat = wp.lat ?: (userLat - wp.yNorm * 0.012)
+                val wLon = wp.lon ?: (userLon + wp.xNorm * 0.012)
+                val wPos = latLonToCanvasOffset(wLat, wLon)
+                if (wPos.x in 4f..(size.width - 4f) && wPos.y in 4f..(size.height - 4f)) {
+                    val half = 6.dp.toPx()
+                    val diamond = Path().apply {
+                        moveTo(wPos.x, wPos.y - half)
+                        lineTo(wPos.x + half, wPos.y)
+                        lineTo(wPos.x, wPos.y + half)
+                        lineTo(wPos.x - half, wPos.y)
+                        close()
+                    }
+                    drawPath(diamond, color = Color.Black)
+                    drawPath(diamond, color = palette.bright, style = Stroke(width = 2.dp.toPx()))
+                }
+            }
+
+            if (state.routePoints.size >= 2) {
+                val routePath = Path()
+                state.routePoints.forEachIndexed { idx, pt ->
+                    val pos = latLonToCanvasOffset(pt.lat, pt.lon)
+                    if (idx == 0) routePath.moveTo(pos.x, pos.y) else routePath.lineTo(pos.x, pos.y)
+                }
+                drawPath(
+                    path = routePath,
+                    color = palette.bright.copy(alpha = 0.35f),
+                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawPath(
+                    path = routePath,
+                    color = primary,
+                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+
+            if (greenFilterOn) {
+                rotate(degrees = sweepAngle, pivot = Offset(cx, cy)) {
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            0f to Color.Transparent,
+                            0.75f to Color.Transparent,
+                            1f to primary.copy(alpha = 0.32f),
+                            center = Offset(cx, cy),
+                        ),
+                        startAngle = 0f,
+                        sweepAngle = 55f,
+                        useCenter = true,
+                        topLeft = Offset(cx - radius, cy - radius),
+                        size = Size(radius * 2f, radius * 2f),
+                    )
+                    drawLine(
+                        color = primary.copy(alpha = 0.8f),
+                        start = Offset(cx, cy),
+                        end = Offset(cx + radius, cy),
+                        strokeWidth = 2.dp.toPx(),
+                    )
+                }
+            }
+
+            val dLat = state.mapDestinationLat
+            val dLon = state.mapDestinationLon
+            if (dLat != null && dLon != null) {
+                val destPos = latLonToCanvasOffset(dLat, dLon)
+                drawCircle(color = palette.bright, radius = 7.dp.toPx(), center = destPos)
+                drawCircle(color = primary, radius = 13.dp.toPx(), center = destPos, style = Stroke(width = 2.dp.toPx()))
+                drawLine(primary, Offset(destPos.x - 16.dp.toPx(), destPos.y), Offset(destPos.x + 16.dp.toPx(), destPos.y), 1.5.dp.toPx())
+                drawLine(primary, Offset(destPos.x, destPos.y - 16.dp.toPx()), Offset(destPos.x, destPos.y + 16.dp.toPx()), 1.5.dp.toPx())
+            }
+
+            val userPos = latLonToCanvasOffset(userLat, userLon)
+            val gpsDotColor = if (greenFilterOn) palette.bright else Color(0xFF38BDF8)
+            drawCircle(color = primary.copy(alpha = 0.4f), radius = 12.dp.toPx(), center = userPos)
+            drawCircle(color = Color.White, radius = 7.dp.toPx(), center = userPos)
+            drawCircle(color = gpsDotColor, radius = 5.dp.toPx(), center = userPos)
+        }
+
+        Surface(
+            color = Color.Black.copy(alpha = 0.8f),
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(8.dp),
+        ) {
+            Text(
+                text = if (cachedTileMap.isNotEmpty()) {
+                    "OFFLINE LOCAL ${cacheLayer.label} Z$offlineZoom · MANTÉN PULSADO DESTINO"
+                } else {
+                    "RADAR LOCAL (${state.mapStyle.label}) · DESCARGA TILES ABAJO"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.bright,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DestinationActionCard(
+    state: PipUiState,
+    userLat: Double,
+    userLon: Double,
+    destLat: Double,
+    destLon: Double,
+    onTraceOsrmRoute: () -> Unit,
+    onSaveDestinationAsWaypoint: () -> Unit,
+    onClearMapRoute: () -> Unit,
+    onOpenGoogleMapsRoute: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val straightDistKm = OfflineMapHelper.haversineKm(userLat, userLon, destLat, destLon)
+    val distFromGpsLabel = if (straightDistKm < 1f) {
+        "${(straightDistKm * 1000f).roundToInt()} m desde GPS"
+    } else {
+        String.format(Locale.US, "%.2f km desde GPS", straightDistKm)
+    }
+
+    PipPanelBox(highlighted = true) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.mapDestinationName ?: "DESTINO MARCADO",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = primary,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${String.format(Locale.US, "%.5f, %.5f", destLat, destLon)} · $distFromGpsLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.bright,
+                )
+            }
+            IconButton(
+                onClick = onSaveDestinationAsWaypoint,
+                modifier = Modifier.testTag("btn_save_destination_wp"),
+            ) {
+                Icon(
+                    Icons.Filled.BookmarkAdd,
+                    contentDescription = "Guardar marcador",
+                    tint = primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        if (state.routeDistanceKm != null && state.routeDurationMin != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, primary, RoundedCornerShape(6.dp))
+                    .background(palette.soft.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = String.format(Locale.US, "RUTA OSRM: %.1f km", state.routeDistanceKm),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = primary,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = "TIEMPO EST.: ${state.routeDurationMin} min",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.bright,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Button(
+                onClick = onTraceOsrmRoute,
+                enabled = !state.isRoutingOsrm,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("btn_map_trace_osrm"),
+            ) {
+                Icon(Icons.Filled.AltRoute, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.isRoutingOsrm) "..." else "TRAZAR RUTA",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onClearMapRoute,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.bright),
+                modifier = Modifier
+                    .weight(0.95f)
+                    .height(48.dp)
+                    .testTag("btn_map_clear_route"),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "LIMPIAR",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onOpenGoogleMapsRoute,
+                border = BorderStroke(1.dp, primary),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+                modifier = Modifier
+                    .weight(1.1f)
+                    .height(48.dp)
+                    .testTag("btn_map_google_route"),
+            ) {
+                Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "APP GMAPS",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MotoAndGpsStatusCards(
+    state: PipUiState,
+    userLat: Double,
+    userLon: Double,
+    modeTitle: String,
+    onOpenMotoMode: () -> Unit,
+    onRequestLocation: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val t = state.telemetry
+
     PipPanelBox(highlighted = true) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1500,7 +1830,6 @@ private fun LocalRadarMapContent(
         }
     }
 
-    // 10. Live GPS Coordinates Card
     PipPanelBox {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1509,7 +1838,7 @@ private fun LocalRadarMapContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "COORDENADAS EN VIVO (${state.mapStyle.label})",
+                    text = "GPS EN VIVO · $modeTitle",
                     style = MaterialTheme.typography.titleSmall,
                     color = primary,
                 )
@@ -1557,332 +1886,6 @@ private fun poiCategoryIcon(category: PoiCategory): ImageVector = when (category
 
 private fun parseHexColor(hex: String, fallback: Color): Color {
     return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
-}
-
-private fun buildLeafletHtml(
-    initLat: Double,
-    initLon: Double,
-    initUserLat: Double,
-    initUserLon: Double,
-    initZoom: Int,
-    initStyle: MapVisualStyle,
-    initGreenFilter: Boolean,
-    initHueDeg: Int,
-    initHexColor: String,
-    initNightMode: Boolean,
-): String {
-    return """
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
-          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-          <style>
-            html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#000000; }
-            .leaflet-control-attribution { display:none !important; }
-            .leaflet-control-zoom { display:none !important; }
-            .pip-poi-marker {
-              display:flex; align-items:center; justify-content:center;
-              border-radius:50%; color:#000000; font-weight:900; font-family:monospace;
-              font-size:11px; border:2px solid #000000; box-shadow:0 0 6px rgba(0,0,0,0.85);
-            }
-            .pip-cluster-marker {
-              display:flex; align-items:center; justify-content:center;
-              border-radius:50%; background:#000000; font-weight:900; font-family:monospace;
-              font-size:12px; box-shadow:0 0 8px rgba(38,255,107,0.55);
-            }
-            .leaflet-popup-content-wrapper, .leaflet-popup-tip {
-              background:#07120A !important; color:#26FF6B !important;
-              border:1.5px solid #26FF6B !important; border-radius:8px !important;
-            }
-            .leaflet-popup-close-button { color:#26FF6B !important; }
-            .pip-pop-title { font-weight:800; font-size:13px; margin-bottom:2px; font-family:sans-serif; }
-            .pip-pop-sub { font-size:11px; opacity:0.88; margin-bottom:6px; font-family:monospace; }
-            .pip-pop-btn {
-              background:#26FF6B; color:#000000; border:none; border-radius:6px;
-              padding:6px 10px; font-weight:800; font-size:11px; width:100%; cursor:pointer;
-            }
-          </style>
-        </head>
-        <body>
-          <div id="map"></div>
-          <script>
-            (function() {
-              var map = L.map('map', {
-                minZoom: 5,
-                maxZoom: 20,
-                zoomControl: false,
-                attributionControl: false
-              }).setView([$initLat, $initLon], $initZoom);
-
-              var osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                maxZoom: 20,
-                maxNativeZoom: 19
-              });
-              var satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-                maxZoom: 20,
-                maxNativeZoom: 19
-              });
-              var topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-                maxZoom: 20,
-                maxNativeZoom: 17
-              });
-              topoLayer.on('tileerror', function() {
-                if (currentStyle === 'FALLOUT_76' && !map.hasLayer(osmLayer)) {
-                  osmLayer.addTo(map);
-                }
-              });
-
-              var currentStyle = '${initStyle.name}';
-              var activeBase = null;
-              var zoneOuter = null;
-              var zoneInner = null;
-              var userMarker = L.circleMarker([$initUserLat, $initUserLon], {
-                radius: 8, color: '$initHexColor', fillColor: '$initHexColor', fillOpacity: 0.92
-              }).addTo(map).bindPopup('PIP-BOY GPS');
-
-              var destMarker = null;
-              var routeLine = null;
-              var poiLayer = L.layerGroup().addTo(map);
-              var cachedPois = [];
-              var poiGreenOn = $initGreenFilter;
-              var poiHexColor = '$initHexColor';
-              var curUserLat = $initUserLat;
-              var curUserLon = $initUserLon;
-
-              function calcDistanceMeters(lat1, lon1, lat2, lon2) {
-                var R = 6371000;
-                var dLat = (lat2 - lat1) * Math.PI / 180;
-                var dLon = (lon2 - lon1) * Math.PI / 180;
-                var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-                        Math.sin(dLon / 2) * Math.sin(dLon / 2);
-                return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-              }
-
-              function formatDist(meters) {
-                if (meters < 1000) return Math.round(meters) + ' m';
-                return (meters / 1000).toFixed(2) + ' km';
-              }
-
-              function escHtml(str) {
-                return String(str || '').replace(/[&<>"']/g, function(m) {
-                  return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m];
-                });
-              }
-
-              window.pipNavPoi = function(pLat, pLon, encodedName) {
-                if (typeof PipAndroidBridge !== 'undefined') {
-                  PipAndroidBridge.onNavigateToPoi(pLat, pLon, decodeURIComponent(encodedName));
-                }
-              };
-
-              function renderPois() {
-                poiLayer.clearLayers();
-                if (!cachedPois || cachedPois.length === 0) return;
-
-                var bounds = map.getBounds().pad(-0.04);
-                var visible = [];
-                for (var i = 0; i < cachedPois.length; i++) {
-                  var p = cachedPois[i];
-                  if (bounds.contains([p.lat, p.lon])) {
-                    visible.push(p);
-                  }
-                }
-                if (visible.length === 0) return;
-
-                var zoom = map.getZoom();
-                if (zoom < 14) {
-                  var cellPx = 54;
-                  var buckets = {};
-                  for (var j = 0; j < visible.length; j++) {
-                    var item = visible[j];
-                    var pt = map.latLngToContainerPoint([item.lat, item.lon]);
-                    var key = Math.floor(pt.x / cellPx) + '_' + Math.floor(pt.y / cellPx);
-                    if (!buckets[key]) buckets[key] = [];
-                    buckets[key].push(item);
-                  }
-                  var keys = Object.keys(buckets);
-                  for (var k = 0; k < keys.length; k++) {
-                    var group = buckets[keys[k]];
-                    if (group.length >= 2) {
-                      var sLat = 0, sLon = 0;
-                      for (var g = 0; g < group.length; g++) { sLat += group[g].lat; sLon += group[g].lon; }
-                      var cLat = sLat / group.length;
-                      var cLon = sLon / group.length;
-                      var cCol = poiGreenOn ? poiHexColor : group[0].col;
-                      var clIcon = L.divIcon({
-                        className: '',
-                        html: '<div class="pip-cluster-marker" style="width:30px;height:30px;border:2px solid ' + cCol + ';color:' + cCol + ';">' + group.length + '</div>',
-                        iconSize: [30, 30],
-                        iconAnchor: [15, 15]
-                      });
-                      (function(clLat, clLon) {
-                        var cm = L.marker([clLat, clLon], { icon: clIcon });
-                        cm.on('click', function() {
-                          map.setView([clLat, clLon], Math.min(20, map.getZoom() + 2), { animate: true });
-                        });
-                        poiLayer.addLayer(cm);
-                      })(cLat, cLon);
-                    } else {
-                      addSinglePoiMarker(group[0]);
-                    }
-                  }
-                } else {
-                  var center = map.getCenter();
-                  if (visible.length > 220) {
-                    visible.sort(function(a, b) {
-                      var da = (a.lat - center.lat)*(a.lat - center.lat) + (a.lon - center.lng)*(a.lon - center.lng);
-                      var db = (b.lat - center.lat)*(b.lat - center.lat) + (b.lon - center.lng)*(b.lon - center.lng);
-                      return da - db;
-                    });
-                    visible = visible.slice(0, 220);
-                  }
-                  for (var v = 0; v < visible.length; v++) {
-                    addSinglePoiMarker(visible[v]);
-                  }
-                }
-              }
-
-              function addSinglePoiMarker(p) {
-                var col = poiGreenOn ? poiHexColor : p.col;
-                var icon = L.divIcon({
-                  className: '',
-                  html: '<div class="pip-poi-marker" style="width:22px;height:22px;background:' + col + ';">' + escHtml(p.sym) + '</div>',
-                  iconSize: [22, 22],
-                  iconAnchor: [11, 11]
-                });
-                var distStr = formatDist(calcDistanceMeters(curUserLat, curUserLon, p.lat, p.lon));
-                var encName = encodeURIComponent(p.name);
-                var popHtml =
-                  '<div class="pip-pop-title">' + escHtml(p.name) + '</div>' +
-                  '<div class="pip-pop-sub">' + escHtml(p.sub) + ' · ' + distStr + '</div>' +
-                  '<button class="pip-pop-btn" onclick="window.pipNavPoi(' + p.lat + ',' + p.lon + ',\'' + encName + '\')">IR / TRAZAR RUTA</button>';
-                var m = L.marker([p.lat, p.lon], { icon: icon }).bindPopup(popHtml);
-                poiLayer.addLayer(m);
-              }
-
-              window.pipApplyVisualStyle = function(styleId, greenFilterOn, hueDeg, hexColor, nightMode) {
-                currentStyle = styleId;
-                poiGreenOn = greenFilterOn;
-                poiHexColor = hexColor;
-
-                var targetBase = (styleId === 'SATELLITE') ? satLayer : (styleId === 'FALLOUT_76' ? topoLayer : osmLayer);
-                if (activeBase !== targetBase) {
-                  if (activeBase && map.hasLayer(activeBase)) map.removeLayer(activeBase);
-                  if (map.hasLayer(osmLayer) && targetBase !== osmLayer) map.removeLayer(osmLayer);
-                  targetBase.addTo(map);
-                  activeBase = targetBase;
-                }
-
-                var pane = map.getPane('tilePane');
-                if (pane) {
-                  var bMult = nightMode ? 0.58 : 1.0;
-                  if (!greenFilterOn) {
-                    pane.style.filter = nightMode ? 'brightness(0.75)' : 'none';
-                  } else if (styleId === 'FALLOUT_76') {
-                    pane.style.filter = 'grayscale(68%) invert(90%) sepia(82%) hue-rotate(' + ((hueDeg - 18 + 360) % 360) + 'deg) saturate(195%) brightness(' + (0.84 * bMult).toFixed(2) + ') contrast(1.42)';
-                  } else {
-                    pane.style.filter = 'grayscale(100%) invert(100%) sepia(100%) hue-rotate(' + hueDeg + 'deg) saturate(580%) brightness(' + (0.74 * bMult).toFixed(2) + ') contrast(2.55)';
-                  }
-                }
-
-                document.getElementById('map').style.background = greenFilterOn ? '#000000' : '#0E1411';
-
-                if (zoneOuter) { map.removeLayer(zoneOuter); zoneOuter = null; }
-                if (zoneInner) { map.removeLayer(zoneInner); zoneInner = null; }
-                if (styleId === 'FALLOUT_76') {
-                  zoneOuter = L.circle([curUserLat, curUserLon], {
-                    radius: 1100, color: hexColor, weight: 1.5, dashArray: '6,6', fillColor: hexColor, fillOpacity: 0.06
-                  }).addTo(map);
-                  zoneInner = L.circle([curUserLat, curUserLon], {
-                    radius: 420, color: hexColor, weight: 1.8, fillColor: hexColor, fillOpacity: 0.10
-                  }).addTo(map);
-                } else if (styleId === 'FALLOUT_3' && greenFilterOn) {
-                  zoneOuter = L.circle([curUserLat, curUserLon], {
-                    radius: 700, color: hexColor, weight: 1.2, dashArray: '4,6', fillOpacity: 0.0
-                  }).addTo(map);
-                }
-
-                renderPois();
-              };
-
-              window.pipApplyVisualStyle('$initStyle', $initGreenFilter, $initHueDeg, '$initHexColor', $initNightMode);
-
-              map.on('click', function(e) {
-                if (typeof PipAndroidBridge !== 'undefined') {
-                  PipAndroidBridge.onMapTap(e.latlng.lat, e.latlng.lng);
-                }
-              });
-
-              var moveTimer = null;
-              function notifyViewport() {
-                renderPois();
-                if (moveTimer) clearTimeout(moveTimer);
-                moveTimer = setTimeout(function() {
-                  if (typeof PipAndroidBridge !== 'undefined') {
-                    var b = map.getBounds();
-                    PipAndroidBridge.onViewportChanged(b.getSouth(), b.getWest(), b.getNorth(), b.getEast(), map.getZoom());
-                  }
-                }, 700);
-              }
-              map.on('moveend zoomend', notifyViewport);
-
-              window.pipFitVenezuela = function() {
-                map.fitBounds([[0.6, -73.4], [12.2, -59.8]], { padding: [12, 12], animate: true });
-              };
-              window.pipZoomBy = function(delta) {
-                var nz = Math.max(5, Math.min(20, map.getZoom() + delta));
-                map.setZoom(nz, { animate: true });
-              };
-              window.pipSetView = function(nLat, nLon, nZoom) {
-                map.setView([nLat, nLon], nZoom || map.getZoom(), { animate: true });
-              };
-              window.pipUpdateMarker = function(uLat, uLon) {
-                curUserLat = uLat;
-                curUserLon = uLon;
-                if (userMarker) userMarker.setLatLng([uLat, uLon]);
-                if (zoneOuter) zoneOuter.setLatLng([uLat, uLon]);
-                if (zoneInner) zoneInner.setLatLng([uLat, uLon]);
-              };
-              window.pipSetDestination = function(dLat, dLon, dLabel) {
-                if (destMarker) {
-                  destMarker.setLatLng([dLat, dLon]).setPopupContent(dLabel || 'DESTINO');
-                } else {
-                  destMarker = L.circleMarker([dLat, dLon], {
-                    radius: 9, color: poiHexColor, weight: 2.5, fillColor: '#000000', fillOpacity: 0.85
-                  }).addTo(map).bindPopup(dLabel || 'DESTINO');
-                }
-              };
-              window.pipClearDestination = function() {
-                if (destMarker) { map.removeLayer(destMarker); destMarker = null; }
-                if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
-              };
-              window.pipSetRoute = function(coords) {
-                if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
-                if (coords && coords.length >= 2) {
-                  routeLine = L.polyline(coords, {
-                    color: poiHexColor,
-                    weight: 4.5,
-                    opacity: 0.95
-                  }).addTo(map);
-                  map.fitBounds(routeLine.getBounds(), { padding: [24, 24] });
-                }
-              };
-              window.pipSetPois = function(pois, greenOn, hexCol, uLat, uLon) {
-                cachedPois = pois || [];
-                poiGreenOn = greenOn;
-                poiHexColor = hexCol;
-                curUserLat = uLat;
-                curUserLon = uLon;
-                renderPois();
-              };
-            })();
-          </script>
-        </body>
-        </html>
-    """.trimIndent()
 }
 
 @Composable

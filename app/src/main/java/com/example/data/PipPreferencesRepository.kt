@@ -21,8 +21,10 @@ private val Context.pipDataStore: DataStore<Preferences> by preferencesDataStore
 data class PersistedSnapshot(
     val settings: PipSettings,
     val pinnedPackages: Set<String>,
+    val mapPrimaryMode: MapPrimaryMode,
     val mapStyle: MapVisualStyle,
     val mapGreenFilterEnabled: Boolean,
+    val googleMapsGreenFilterEnabled: Boolean,
     val mapZoom: Float,
     val mapWebZoom: Int,
     val preferWebMap: Boolean,
@@ -51,8 +53,10 @@ class PipPreferencesRepository(private val context: Context) {
         val PHONE_PEDOMETER = booleanPreferencesKey("phone_pedometer_enabled")
         val STEP_GOAL = intPreferencesKey("step_goal")
         val PINNED_PACKAGES = stringSetPreferencesKey("pinned_packages")
+        val MAP_PRIMARY_MODE = stringPreferencesKey("map_primary_mode")
         val MAP_STYLE = stringPreferencesKey("map_style")
         val MAP_GREEN_FILTER = booleanPreferencesKey("map_green_filter")
+        val GMAPS_GREEN_FILTER = booleanPreferencesKey("gmaps_green_filter")
         val MAP_ZOOM = floatPreferencesKey("map_zoom")
         val MAP_WEB_ZOOM = intPreferencesKey("map_web_zoom")
         val PREFER_WEB_MAP = booleanPreferencesKey("prefer_web_map")
@@ -81,17 +85,24 @@ class PipPreferencesRepository(private val context: Context) {
             stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
         )
 
+        val mapPrimaryModeName = prefs[Keys.MAP_PRIMARY_MODE] ?: MapPrimaryMode.OFFLINE_LOCAL.name
+        val resolvedPrimaryMode = runCatching { MapPrimaryMode.valueOf(mapPrimaryModeName) }
+            .getOrDefault(MapPrimaryMode.OFFLINE_LOCAL)
+
         val mapStyleName = prefs[Keys.MAP_STYLE] ?: MapVisualStyle.FALLOUT_3.name
         val resolvedMapStyle = runCatching { MapVisualStyle.valueOf(mapStyleName) }
             .getOrDefault(MapVisualStyle.FALLOUT_3)
 
         val mapGreenFilter = prefs[Keys.MAP_GREEN_FILTER] ?: resolvedMapStyle.defaultGreenFilter
+        val gmapsGreenFilter = prefs[Keys.GMAPS_GREEN_FILTER] ?: false
 
         PersistedSnapshot(
             settings = settings,
             pinnedPackages = prefs[Keys.PINNED_PACKAGES] ?: emptySet(),
+            mapPrimaryMode = resolvedPrimaryMode,
             mapStyle = resolvedMapStyle,
             mapGreenFilterEnabled = mapGreenFilter,
+            googleMapsGreenFilterEnabled = gmapsGreenFilter,
             mapZoom = (prefs[Keys.MAP_ZOOM] ?: 1.0f).coerceIn(0.5f, 2.6f),
             mapWebZoom = (prefs[Keys.MAP_WEB_ZOOM] ?: 14).coerceIn(5, 20),
             preferWebMap = prefs[Keys.PREFER_WEB_MAP] ?: true,
@@ -127,15 +138,19 @@ class PipPreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveMapPreferences(
+        primaryMode: MapPrimaryMode,
         style: MapVisualStyle,
         greenFilterEnabled: Boolean,
+        googleMapsGreenFilterEnabled: Boolean,
         mapZoom: Float,
         mapWebZoom: Int,
         preferWebMap: Boolean,
     ) {
         context.pipDataStore.edit { prefs ->
+            prefs[Keys.MAP_PRIMARY_MODE] = primaryMode.name
             prefs[Keys.MAP_STYLE] = style.name
             prefs[Keys.MAP_GREEN_FILTER] = greenFilterEnabled
+            prefs[Keys.GMAPS_GREEN_FILTER] = googleMapsGreenFilterEnabled
             prefs[Keys.MAP_ZOOM] = mapZoom
             prefs[Keys.MAP_WEB_ZOOM] = mapWebZoom
             prefs[Keys.PREFER_WEB_MAP] = preferWebMap
