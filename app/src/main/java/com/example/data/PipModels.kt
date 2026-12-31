@@ -157,6 +157,8 @@ data class MapWaypoint(
     val xNorm: Float,
     val yNorm: Float,
     val type: String,
+    val lat: Double? = null,
+    val lon: Double? = null,
 )
 
 data class RadioStation(
@@ -183,10 +185,10 @@ data class PipSettings(
 )
 
 data class TelemetryState(
-    val bpm: Int = 72,
-    val spo2: Int = 98,
-    val systolic: Int = 118,
-    val diastolic: Int = 76,
+    val bpm: Int? = null,
+    val spo2: Int? = null,
+    val systolic: Int? = null,
+    val diastolic: Int? = null,
     val phoneSteps: Int = 0,
     val watchSteps: Int? = null,
     val watchKcal: Int? = null,
@@ -262,6 +264,10 @@ data class PipUiState(
     val preferWebMap: Boolean = true,
     val mapPanX: Float = 0f,
     val mapPanY: Float = 0f,
+    val isCachingOfflineMap: Boolean = false,
+    val offlineMapCacheDone: Int = 0,
+    val offlineMapCacheTotal: Int = 0,
+    val cachedOfflineTileCount: Int = 0,
     val waypoints: List<MapWaypoint> = defaultWaypoints(),
     val hasLocationPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
@@ -272,8 +278,11 @@ data class PipUiState(
     val hudNotificationCount: Int = 0,
     val isNotificationCenterOpen: Boolean = false,
     val watchStepsText: String = "--",
+    val watchKcalText: String = "--",
     val watchHeartRateText: String = "--",
-    val watchBatteryText: String = "--%",
+    val watchSpo2Text: String = "--",
+    val watchBatteryText: String = "--",
+    val watchSleepText: String = "--",
     val notifications: List<InterceptedNotification> = emptyList(),
     val stations: List<RadioStation> = defaultStations(),
     val activeStationId: String = "galaxia",

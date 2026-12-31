@@ -29,6 +29,7 @@ import com.example.data.VaultMood
 import com.example.data.defaultPerks
 import com.example.data.defaultSpecialAttrs
 import com.example.system.DeviceHardwareController
+import com.example.system.OfflineMapHelper
 import com.example.system.PipRadioEngine
 import com.example.system.PpgCameraScanner
 import com.example.system.WeatherService
@@ -79,6 +80,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         startHardwareSensors()
         refreshPermissionFlags()
         refreshInstalledApps()
+        refreshOfflineMapTileCount()
         fetchWeatherIfNeeded(force = true)
         appendLog("Núcleo ROBCO PIP-OS v3.00 inicializado.")
     }
@@ -153,11 +155,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     state.copy(
                         isDeefitBridgeEnabled = bridge.connected || hardware.isNotificationListenerEnabled(),
                         deefitLastSyncTime = bridge.lastSyncTime,
-                        deefitLastMessage = bridge.lastMessage,
+                        deefitLastMessage = bridge.lastSyncText.ifBlank { bridge.lastMessage },
                         hudNotificationCount = bridge.notificationCount,
-                        watchStepsText = bridge.stepsText,
-                        watchHeartRateText = bridge.heartRateText,
-                        watchBatteryText = bridge.watchBatteryText,
+                        watchStepsText = bridge.stepsWatch,
+                        watchKcalText = bridge.kcalWatch,
+                        watchHeartRateText = bridge.bpmWatch,
+                        watchSpo2Text = bridge.spo2Watch,
+                        watchBatteryText = bridge.batteryWatch,
+                        watchSleepText = bridge.sleepWatch,
                         notifications = bridge.recentNotifications,
                         lastDeefitAlertTimestampMs = if (isNewSync) nowMs else state.lastDeefitAlertTimestampMs,
                         telemetry = state.telemetry.copy(
@@ -382,11 +387,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     ): VaultMood {
         val t = state.telemetry
         if (t.isCharging) return VaultMood.CARGANDO
-        if (t.batteryPct <= 12 || t.spo2 in 1..90) return VaultMood.HERIDO_CRITICO
+        if (t.batteryPct <= 12 || (t.spo2 != null && t.spo2 in 1..90)) return VaultMood.HERIDO_CRITICO
         if (t.batteryPct <= 22) return VaultMood.CANSADO
-        if (t.batteryTempC >= 42f || t.bpm >= 145) return VaultMood.ALERTA
+        if (t.batteryTempC >= 42f || (t.bpm != null && t.bpm >= 145)) return VaultMood.ALERTA
         if (state.isPpgMeasuring) return VaultMood.MEDICO
-        if (t.bpm >= 110) return VaultMood.CARDIO_CORRER
+        if (t.bpm != null && t.bpm >= 110) return VaultMood.CARDIO_CORRER
         if (state.lastDeefitAlertTimestampMs > 0L && (nowMs - state.lastDeefitAlertTimestampMs) in 0L until 18_000L) {
             return VaultMood.CARISMA_TRATO
         }
@@ -416,7 +421,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 state.statSubTab == StatSubTab.SPECIAL -> VaultMood.FUERZA
                 state.statSubTab == StatSubTab.PERKS -> VaultMood.FORTUNA_CHAPAS
                 t.activeSteps >= state.settings.stepGoal -> VaultMood.VICTORIA
-                t.batteryPct >= 60 && t.bpm in 55..95 -> VaultMood.FELIZ_THUMBS_UP
+                t.batteryPct >= 60 && (t.bpm == null || t.bpm in 55..95) -> VaultMood.FELIZ_THUMBS_UP
                 else -> VaultMood.NORMAL
             }
         }
@@ -1018,17 +1023,88 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openGoogleMapsRoute() {
+        haptic()
+        val s = _uiState.value
+        val t = s.telemetry
+        val targetWp = s.waypoints.lastOrNull { it.type == "CUSTOM" && it.lat != null && it.lon != null }
+        val lat = targetWp?.lat ?: t.latitude ?: 8.1222
+        val lon = targetWp?.lon ?: t.longitude ?: -63.5497
+        OfflineMapHelper.openGoogleMapsRoute(getApplication(), lat, lon)
+        appendLog("Mejor ruta Google Maps lanzada hacia %.4f, %.4f".format(Locale.US, lat, lon))
+        setStatus("MAP // Abriendo mejor ruta en Google Maps...")
+    }
+
+    fun cacheOfflineMapTiles() {
+        if (_uiState.value.isCachingOfflineMap) return
+        haptic()
+        val t = _uiState.value.telemetry
+        val lat = t.latitude ?: 8.1222
+        val lon = t.longitude ?: -63.5497
+        _uiState.update {
+            it.copy(
+                isCachingOfflineMap = true,
+                offlineMapCacheDone = 0,
+                offlineMapCacheTotal = 75,
+            )
+        }
+        setStatus("MAP // Descargando teselas offline alrededor del sector...")
+        viewModelScope.launch {
+            OfflineMapHelper.cacheTilesAround(
+                context = getApplication(),
+                lat = lat,
+                lon = lon,
+                zoomLevels = listOf(13, 14, 15),
+                radiusTiles = 2,
+            ) { done, total ->
+                _uiState.update {
+                    it.copy(
+                        offlineMapCacheDone = done,
+                        offlineMapCacheTotal = total,
+                    )
+                }
+            }
+            val count = withContext(Dispatchers.IO) {
+                OfflineMapHelper.countCachedTiles(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    isCachingOfflineMap = false,
+                    cachedOfflineTileCount = count,
+                )
+            }
+            appendLog("Caché de mapa offline completada: $count teselas almacenadas.")
+            setStatus("MAP // Mapa offline guardado ($count teselas listas).")
+        }
+    }
+
+    private fun refreshOfflineMapTileCount() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = OfflineMapHelper.countCachedTiles(getApplication())
+            _uiState.update { it.copy(cachedOfflineTileCount = count) }
+        }
+    }
+
     fun addWaypoint(xNorm: Float, yNorm: Float) {
         haptic()
-        val count = _uiState.value.waypoints.size + 1
+        val s = _uiState.value
+        val count = s.waypoints.size + 1
+        val baseLat = s.telemetry.latitude ?: 8.1222
+        val baseLon = s.telemetry.longitude ?: -63.5497
+        val clX = xNorm.coerceIn(-0.9f, 0.9f)
+        val clY = yNorm.coerceIn(-0.9f, 0.9f)
+        val wpLat = baseLat - clY * 0.012
+        val wpLon = baseLon + clX * 0.012
         val wp = MapWaypoint(
             id = "wp_${System.currentTimeMillis()}",
             name = "Baliza #$count",
-            xNorm = xNorm.coerceIn(-0.9f, 0.9f),
-            yNorm = yNorm.coerceIn(-0.9f, 0.9f),
+            xNorm = clX,
+            yNorm = clY,
             type = "CUSTOM",
+            lat = wpLat,
+            lon = wpLon,
         )
-        val updated = _uiState.value.waypoints + wp
+        val updated = s.waypoints + wp
         _uiState.update { it.copy(waypoints = updated) }
         viewModelScope.launch { repo.saveWaypoints(updated) }
         setStatus("MAP // Marcador '${wp.name}' fijado.")

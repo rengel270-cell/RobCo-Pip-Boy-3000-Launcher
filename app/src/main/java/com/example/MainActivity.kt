@@ -266,6 +266,8 @@ fun PipBoyLauncherApp(
                             onPanMap = viewModel::panMap,
                             onRecenter = viewModel::recenterMap,
                             onAddWaypoint = viewModel::addWaypoint,
+                            onOpenGoogleMapsRoute = viewModel::openGoogleMapsRoute,
+                            onCacheOfflineMap = viewModel::cacheOfflineMapTiles,
                             onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.RADIO -> RadioScreen(

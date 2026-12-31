@@ -56,7 +56,7 @@ object WeatherService {
         return when {
             tempC >= 28f -> "CALOR"
             tempC >= 18f -> "TEMPLADO"
-            else -> "FRESCO"
+            else -> "FRÍO"
         }
     }
 }

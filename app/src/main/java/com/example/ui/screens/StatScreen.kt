@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Favorite
@@ -238,7 +239,7 @@ private fun StatStatusContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "${t.bpm}",
+                        text = t.bpm?.toString() ?: "--",
                         style = MaterialTheme.typography.headlineMedium,
                         color = primary,
                         fontWeight = FontWeight.ExtraBold,
@@ -250,7 +251,7 @@ private fun StatStatusContent(
                         modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
-                PipProgressBar(progress = (t.bpm - 40) / 100f)
+                PipProgressBar(progress = ((t.bpm ?: 40) - 40) / 100f)
                 Text(
                     text = "HEARTRATE",
                     style = MaterialTheme.typography.labelSmall,
@@ -264,7 +265,7 @@ private fun StatStatusContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "${t.spo2}%",
+                        text = t.spo2?.let { "$it%" } ?: "--%",
                         style = MaterialTheme.typography.headlineMedium,
                         color = primary,
                         fontWeight = FontWeight.ExtraBold,
@@ -276,7 +277,7 @@ private fun StatStatusContent(
                         modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
-                PipProgressBar(progress = t.spo2 / 100f)
+                PipProgressBar(progress = (t.spo2 ?: 0) / 100f)
                 Text(
                     text = "OXÍGENO SpO2",
                     style = MaterialTheme.typography.labelSmall,
@@ -755,18 +756,22 @@ private fun StatStatusContent(
 
     // Real Dual Step Counters (Phone + Watch/Deefit Pro) + KCAL + Distance + Dual Batteries
     val distKm = t.watchDistanceKm ?: (t.activeSteps * 0.00076f)
-    val distanceLabel = if (state.settings.useMetricUnits) {
-        if (distKm < 1.0f && distKm > 0f) {
+    val distanceLabel = when {
+        t.watchDistanceKm == null && t.activeSteps == 0 -> "--"
+        state.settings.useMetricUnits -> if (distKm < 1.0f && distKm > 0f) {
             "${(distKm * 1000f).toInt()} m"
         } else {
             String.format(Locale.US, "%.2f km", distKm)
         }
-    } else {
-        String.format(Locale.US, "%.2f mi", distKm * 0.621371f)
+        else -> String.format(Locale.US, "%.2f mi", distKm * 0.621371f)
     }
-    val caloriesKcal = t.watchKcal ?: (t.activeSteps * 0.04).toInt()
+    val caloriesKcalText = t.watchKcal?.toString()
+        ?: if (state.watchKcalText != "--") state.watchKcalText
+        else if (t.activeSteps > 0) "${(t.activeSteps * 0.04).toInt()}"
+        else "--"
     val watchStepsDisplay = t.watchSteps?.toString() ?: state.watchStepsText
     val watchBatDisplay = t.watchBatteryPct?.let { "$it%" } ?: state.watchBatteryText
+    val watchSleepDisplay = state.watchSleepText
 
     PipPanelBox(highlighted = true) {
         Row(
@@ -824,20 +829,27 @@ private fun StatStatusContent(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
                 Column {
                     Text("KCAL", style = MaterialTheme.typography.labelSmall, color = palette.mid)
-                    Text("$caloriesKcal", style = MaterialTheme.typography.titleSmall, color = primary, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = caloriesKcalText,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = primary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -845,14 +857,44 @@ private fun StatStatusContent(
                 modifier = Modifier
                     .weight(1f)
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(Icons.Filled.Route, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.Route, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
                 Column {
                     Text("DISTANCIA", style = MaterialTheme.typography.labelSmall, color = palette.mid)
-                    Text(distanceLabel, style = MaterialTheme.typography.titleSmall, color = primary, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = distanceLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = primary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Filled.Bedtime, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                Column {
+                    Text("SUEÑO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                    Text(
+                        text = watchSleepDisplay,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.bright,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("text_watch_sleep"),
+                    )
                 }
             }
         }
@@ -922,11 +964,12 @@ private fun StatVitalsContent(
     }
 
     val ecgTransition = rememberInfiniteTransition(label = "ecg")
+    val ecgDurationMs = (60_000 / (t.bpm ?: 72).coerceIn(45, 140)).coerceAtLeast(450)
     val ecgOffset by ecgTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = (60_000 / t.bpm.coerceIn(45, 140)).coerceAtLeast(450), easing = LinearEasing),
+            animation = tween(durationMillis = ecgDurationMs, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "ecg_offset",
@@ -945,7 +988,7 @@ private fun StatVitalsContent(
                 Icon(Icons.Filled.Favorite, contentDescription = "Monitor ECG", modifier = Modifier.size(18.dp))
                 Text("MONITOR CARDÍACO ECG // PPG", style = MaterialTheme.typography.titleSmall, color = primary)
             }
-            Text("${t.bpm} BPM", style = MaterialTheme.typography.titleSmall, color = palette.bright)
+            Text("${t.bpm?.toString() ?: "--"} BPM", style = MaterialTheme.typography.titleSmall, color = palette.bright)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -997,8 +1040,10 @@ private fun StatVitalsContent(
             Spacer(Modifier.height(4.dp))
             PipProgressBar(progress = state.ppgProgress, heightDp = 10)
         } else {
+            val spo2Label = t.spo2?.let { "$it%" } ?: "--%"
+            val bpLabel = if (t.systolic != null && t.diastolic != null) "${t.systolic}/${t.diastolic} mmHg" else "--/-- mmHg"
             Text(
-                text = "ÚLTIMA FUENTE: ${state.ppgSourceLabel} · SpO2: ${t.spo2}% · PRESIÓN: ${t.systolic}/${t.diastolic} mmHg",
+                text = "ÚLTIMA FUENTE: ${state.ppgSourceLabel} · SpO2: $spo2Label · PRESIÓN: $bpLabel",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.mid,
             )
@@ -1069,7 +1114,7 @@ private fun StatVitalsContent(
             color = palette.bright,
         )
         Text(
-            text = "MSG: ${state.deefitLastMessage} · RELOJ: ${state.watchStepsText} pasos · ${state.watchHeartRateText} BPM · BAT: ${state.watchBatteryText}",
+            text = "MSG: ${state.deefitLastMessage}\nRELOJ: ${state.watchStepsText} pasos · ${state.watchKcalText} kcal · ${state.watchHeartRateText} BPM · SpO2 ${state.watchSpo2Text}% · SUEÑO ${state.watchSleepText} · BAT ${state.watchBatteryText}",
             style = MaterialTheme.typography.labelSmall,
             color = palette.mid,
         )

@@ -2,8 +2,11 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.graphics.BitmapFactory
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +39,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Map
@@ -65,24 +70,40 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.MapSubTab
 import com.example.data.MapVisualStyle
 import com.example.data.PipUiState
+import com.example.system.OfflineMapHelper
 import com.example.ui.components.PipPanelBox
+import com.example.ui.components.PipProgressBar
 import com.example.ui.components.PipSubTabRow
 import com.example.ui.theme.LocalPipPalette
 import com.example.ui.theme.PhosphorPreset
+import java.io.FileInputStream
+import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tan
 
 private const val DEFAULT_LAT = 8.1222
 private const val DEFAULT_LON = -63.5497
@@ -98,6 +119,8 @@ fun MapScreen(
     onPanMap: (Float, Float) -> Unit,
     onRecenter: () -> Unit,
     onAddWaypoint: (Float, Float) -> Unit,
+    onOpenGoogleMapsRoute: () -> Unit,
+    onCacheOfflineMap: () -> Unit,
     onPermissionsUpdated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -131,6 +154,8 @@ fun MapScreen(
                     onPanMap = onPanMap,
                     onRecenter = onRecenter,
                     onAddWaypoint = onAddWaypoint,
+                    onOpenGoogleMapsRoute = onOpenGoogleMapsRoute,
+                    onCacheOfflineMap = onCacheOfflineMap,
                     onRequestLocation = {
                         locationPermissionLauncher.launch(
                             arrayOf(
@@ -163,6 +188,8 @@ private fun LocalRadarMapContent(
     onPanMap: (Float, Float) -> Unit,
     onRecenter: () -> Unit,
     onAddWaypoint: (Float, Float) -> Unit,
+    onOpenGoogleMapsRoute: () -> Unit,
+    onCacheOfflineMap: () -> Unit,
     onRequestLocation: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
@@ -395,7 +422,23 @@ private fun LocalRadarMapContent(
                         keepScreenOn = !state.settings.amoledSleepGuardEnabled
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.cacheMode = if (state.isOnline) {
+                            WebSettings.LOAD_DEFAULT
+                        } else {
+                            WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        }
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): WebResourceResponse? {
+                                val reqUrl = request?.url?.toString() ?: return null
+                                val cachedFile = OfflineMapHelper.findCachedTile(ctx, reqUrl) ?: return null
+                                return runCatching {
+                                    WebResourceResponse("image/png", null, FileInputStream(cachedFile))
+                                }.getOrNull()
+                            }
+
                             override fun onReceivedError(
                                 view: WebView?,
                                 request: WebResourceRequest?,
@@ -414,6 +457,11 @@ private fun LocalRadarMapContent(
                 update = { webView ->
                     webViewRef = webView
                     webView.keepScreenOn = !state.settings.amoledSleepGuardEnabled
+                    webView.settings.cacheMode = if (state.isOnline) {
+                        WebSettings.LOAD_DEFAULT
+                    } else {
+                        WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    }
                     if (loadedStyleKey != styleKey) {
                         loadedStyleKey = styleKey
                         webView.loadDataWithBaseURL("https://unpkg.com", leafletHtml, "text/html", "UTF-8", null)
@@ -464,6 +512,49 @@ private fun LocalRadarMapContent(
                 )
             }
         } else {
+            val ctx = LocalContext.current
+            val offlineZoom = state.mapWebZoom.coerceIn(13, 15)
+            val cachedTiles = remember(
+                targetLat,
+                targetLon,
+                offlineZoom,
+                state.cachedOfflineTileCount,
+            ) {
+                val (cxTile, cyTile) = OfflineMapHelper.latLonToTile(targetLat, targetLon, offlineZoom)
+                val list = mutableListOf<Triple<Int, Int, ImageBitmap>>()
+                for (dx in -2..2) {
+                    for (dy in -2..2) {
+                        val tx = cxTile + dx
+                        val ty = cyTile + dy
+                        val f = OfflineMapHelper.getTileFile(ctx, offlineZoom, tx, ty)
+                        if (f != null) {
+                            val bmp = BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                            if (bmp != null) {
+                                list += Triple(dx, dy, bmp)
+                            }
+                        }
+                    }
+                }
+                list
+            }
+
+            val tileTintFilter = remember(primary, isFallout76) {
+                val gain = if (isFallout76) 0.92f else 1.05f
+                val r = primary.red * gain
+                val g = primary.green * gain
+                val b = primary.blue * gain
+                ColorFilter.colorMatrix(
+                    ColorMatrix(
+                        floatArrayOf(
+                            -0.25f * r, -0.50f * r, -0.15f * r, 0f, r * 235f,
+                            -0.25f * g, -0.50f * g, -0.15f * g, 0f, g * 235f,
+                            -0.25f * b, -0.50f * b, -0.15f * b, 0f, b * 235f,
+                            0f, 0f, 0f, if (isFallout76) 0.72f else 0.62f, 0f,
+                        ),
+                    ),
+                )
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -484,6 +575,28 @@ private fun LocalRadarMapContent(
                 val cx = size.width / 2f + state.mapPanX * size.width * 0.5f
                 val cy = size.height / 2f + state.mapPanY * size.height * 0.5f
                 val radius = (size.minDimension * 0.45f) * state.mapZoom
+
+                if (cachedTiles.isNotEmpty()) {
+                    val n = 2.0.pow(offlineZoom)
+                    val latRad = Math.toRadians(targetLat.coerceIn(-85.0511, 85.0511))
+                    val exactTileX = (targetLon + 180.0) / 360.0 * n
+                    val exactTileY = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
+                    val (baseTx, baseTy) = OfflineMapHelper.latLonToTile(targetLat, targetLon, offlineZoom)
+                    val fracX = (exactTileX - baseTx).toFloat()
+                    val fracY = (exactTileY - baseTy).toFloat()
+                    val tilePx = (180.dp.toPx() * state.mapZoom).roundToInt().coerceAtLeast(64)
+
+                    cachedTiles.forEach { (dx, dy, bmp) ->
+                        val left = (cx + (dx - fracX) * tilePx).roundToInt()
+                        val top = (cy + (dy - fracY) * tilePx).roundToInt()
+                        drawImage(
+                            image = bmp,
+                            dstOffset = IntOffset(left, top),
+                            dstSize = IntSize(tilePx, tilePx),
+                            colorFilter = tileTintFilter,
+                        )
+                    }
+                }
 
                 val gridStep = 28.dp.toPx() * state.mapZoom
                 var gx = cx % gridStep
@@ -560,18 +673,27 @@ private fun LocalRadarMapContent(
                 drawPath(playerPath, color = palette.bright)
             }
 
-            Text(
-                text = if (!state.isOnline || webMapFailed) {
-                    "RADAR OFFLINE (${state.mapStyle.label}) · ${"%.4f".format(targetLat)}, ${"%.4f".format(targetLon)}"
-                } else {
-                    "TOCA PARA FIJAR BALIZA · ${state.mapStyle.label} · ${"%.1f".format(state.mapZoom)}x"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mid,
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(8.dp),
-            )
+            ) {
+                Text(
+                    text = if (cachedTiles.isNotEmpty()) {
+                        "OSM OFFLINE (${state.mapStyle.label}) · ${cachedTiles.size} TILES · ${"%.4f".format(targetLat)}, ${"%.4f".format(targetLon)}"
+                    } else if (!state.isOnline || webMapFailed) {
+                        "RADAR OFFLINE (${state.mapStyle.label}) · ${"%.4f".format(targetLat)}, ${"%.4f".format(targetLon)}"
+                    } else {
+                        "TOCA PARA FIJAR BALIZA · ${state.mapStyle.label} · ${"%.1f".format(state.mapZoom)}x"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.bright,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
         }
     }
 
@@ -616,6 +738,72 @@ private fun LocalRadarMapContent(
                     Text("ACTIVAR GPS", style = MaterialTheme.typography.labelSmall)
                 }
             }
+        }
+    }
+
+    PipPanelBox(highlighted = state.isCachingOfflineMap || state.cachedOfflineTileCount > 0) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("NAVEGACIÓN Y MAPA OFFLINE", style = MaterialTheme.typography.titleSmall, color = primary)
+            Text(
+                text = "${state.cachedOfflineTileCount} TESELAS",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.bright,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Button(
+                onClick = onOpenGoogleMapsRoute,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_map_google_route"),
+            ) {
+                Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "MEJOR RUTA (GOOGLE MAPS)",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onCacheOfflineMap,
+                enabled = !state.isCachingOfflineMap,
+                border = BorderStroke(1.dp, primary),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_map_cache_offline"),
+            ) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (state.isCachingOfflineMap) {
+                        "DESCARGANDO ${state.offlineMapCacheDone}/${state.offlineMapCacheTotal}..."
+                    } else {
+                        "DESCARGAR ZONA OFFLINE"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (state.isCachingOfflineMap && state.offlineMapCacheTotal > 0) {
+            Spacer(Modifier.height(6.dp))
+            PipProgressBar(progress = state.offlineMapCacheDone.toFloat() / state.offlineMapCacheTotal)
         }
     }
 

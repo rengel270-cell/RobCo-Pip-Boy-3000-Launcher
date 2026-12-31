@@ -22,11 +22,18 @@ data class InterceptedNotification(
 
 data class PipBoyWatchData(
     val connected: Boolean = false,
+    val lastSyncText: String = "ESPERANDO DEEFIT PRO...",
     val lastMessage: String = "ESPERANDO DEEFIT PRO...",
+    val stepsWatch: String = "--",
+    val kcalWatch: String = "--",
+    val bpmWatch: String = "--",
+    val spo2Watch: String = "--",
+    val batteryWatch: String = "--",
+    val sleepWatch: String = "--",
     val notificationCount: Int = 0,
     val stepsText: String = "--",
     val heartRateText: String = "--",
-    val watchBatteryText: String = "--%",
+    val watchBatteryText: String = "--",
     val lastSyncTime: String? = null,
     val lastSourcePackage: String? = null,
     val syncedBpm: Int? = null,
@@ -62,6 +69,7 @@ object WatchBridge {
                 notificationCount = 0,
                 recentNotifications = emptyList(),
                 lastMessage = "AVISOS LIMPIADOS",
+                lastSyncText = "AVISOS LIMPIADOS",
             )
         }
     }
@@ -82,7 +90,7 @@ object WatchBridge {
         text: String,
         activeCount: Int,
     ) {
-        val combined = "$title $text"
+        val combined = "$title $text".trim()
         val lowerPkg = packageName.lowercase(Locale.ROOT)
         val isWatchApp = lowerPkg.contains("deefit") ||
             lowerPkg.contains("qifit") ||
@@ -94,31 +102,32 @@ object WatchBridge {
             combined.contains("deefit", ignoreCase = true) ||
             combined.contains("qifit", ignoreCase = true)
 
-        val parsedBpm = extractNumber(combined, listOf("bpm", "lpm", "pulso", "ritmo", "heart"))
-            ?.toIntOrNull()?.takeIf { it in 35..220 }
-        val parsedSteps = extractNumber(combined, listOf("pasos", "steps"))
-            ?.toIntOrNull()?.takeIf { it in 1..200_000 }
-        val parsedKcal = Regex("""(\d{1,5})\s*(?:kcal|calor[ií]as|cal\b)""", RegexOption.IGNORE_CASE)
-            .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..20_000 }
+        val stepsStr = extractPattern(combined, listOf("pasos", "steps"), """\d{1,6}""")
+        val kcalStr = extractPattern(combined, listOf("kcal", "calor", "cal"), """\d{1,5}""")
+        val bpmStr = extractPattern(combined, listOf("bpm", "lpm", "pulso", "ritmo", "heart"), """\d{2,3}""")
+        val spo2Str = extractPattern(combined, listOf("spo2", "oxígeno", "oxigeno", "o2"), """\d{2,3}""")
+        val batteryStr = if (isWatchApp) {
+            extractPattern(combined, listOf("batería", "bateria", "battery", "bat", "nivel", "carga"), """\d{1,3}%?""")
+                ?.let { raw -> if (raw.endsWith("%")) raw else "$raw%" }
+        } else {
+            null
+        }
+        val sleepStr = extractSleep(combined)
+
+        val parsedSteps = stepsStr?.toIntOrNull()?.takeIf { it in 1..200_000 }
+        val parsedKcal = kcalStr?.toIntOrNull()?.takeIf { it in 1..20_000 }
+        val parsedBpm = bpmStr?.toIntOrNull()?.takeIf { it in 35..220 }
+        val parsedSpo2 = spo2Str?.toIntOrNull()?.takeIf { it in 70..100 }
+        val parsedWatchBattery = batteryStr?.removeSuffix("%")?.toIntOrNull()?.takeIf { it in 0..100 }
+
         val parsedDistKm = Regex("""(\d+(?:[.,]\d+)?)\s*(km|m\b)""", RegexOption.IGNORE_CASE)
             .find(combined)?.let { match ->
                 val raw = match.groupValues[1].replace(',', '.').toFloatOrNull()
                 val unit = match.groupValues[2].lowercase(Locale.ROOT)
                 if (raw != null) if (unit == "km") raw else raw / 1000f else null
             }?.takeIf { it in 0.01f..300f }
-        val parsedWatchBattery = if (isWatchApp) {
-            Regex("""(?:bat(?:er[ií]a|tery)?|nivel|carga|reloj|watch)\D{0,10}(\d{1,3})\s*%""", RegexOption.IGNORE_CASE)
-                .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }
-                ?: Regex("""(\d{1,3})\s*%""").find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?.takeIf { it in 0..100 && !combined.contains("spo2", ignoreCase = true) }
-        } else {
-            null
-        }
-        val spo2Match = Regex("""(?:spo2|ox[ií]geno|o2)\D{0,6}(\d{2,3})\s*%?""", RegexOption.IGNORE_CASE).find(combined)
-            ?: Regex("""(\d{2,3})\s*%\s*(?:spo2|o2)""", RegexOption.IGNORE_CASE).find(combined)
-        val bpMatch = Regex("""(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmhg)?""", RegexOption.IGNORE_CASE).find(combined)
 
-        val parsedSpo2 = spo2Match?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 70..100 }
+        val bpMatch = Regex("""(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmhg)?""", RegexOption.IGNORE_CASE).find(combined)
         val parsedSys = bpMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 70..240 }
         val parsedDia = bpMatch?.groupValues?.getOrNull(2)?.toIntOrNull()?.takeIf { it in 40..150 }
 
@@ -132,17 +141,28 @@ object WatchBridge {
             isDeefitSource = isWatchApp,
         )
 
-        val formattedWatchMsg = "$title: $text".trim(' ', ':').ifBlank { "SYNC ACTIVO" }
+        val formattedWatchMsg = combined.ifBlank { "SYNC ACTIVO" }
 
         _state.update { prev ->
+            val nextStepsWatch = stepsStr ?: prev.stepsWatch
+            val nextBpmWatch = bpmStr ?: prev.bpmWatch
+            val nextBatteryWatch = batteryStr ?: prev.batteryWatch
+            val nextSyncLabel = if (isWatchApp) formattedWatchMsg else prev.lastSyncText
             prev.copy(
                 connected = prev.connected || isWatchApp,
                 notificationCount = activeCount,
+                lastSyncText = nextSyncLabel,
                 lastMessage = if (isWatchApp) formattedWatchMsg else prev.lastMessage,
-                stepsText = parsedSteps?.toString() ?: prev.stepsText,
-                heartRateText = parsedBpm?.toString() ?: prev.heartRateText,
-                watchBatteryText = parsedWatchBattery?.let { "$it%" } ?: prev.watchBatteryText,
-                lastSyncTime = if (isWatchApp || parsedBpm != null || parsedSpo2 != null || parsedSteps != null) time else prev.lastSyncTime,
+                stepsWatch = nextStepsWatch,
+                kcalWatch = kcalStr ?: prev.kcalWatch,
+                bpmWatch = nextBpmWatch,
+                spo2Watch = spo2Str ?: prev.spo2Watch,
+                batteryWatch = nextBatteryWatch,
+                sleepWatch = sleepStr ?: prev.sleepWatch,
+                stepsText = nextStepsWatch,
+                heartRateText = nextBpmWatch,
+                watchBatteryText = nextBatteryWatch,
+                lastSyncTime = if (isWatchApp || parsedBpm != null || parsedSpo2 != null || parsedSteps != null || sleepStr != null) time else prev.lastSyncTime,
                 lastSourcePackage = if (isWatchApp) packageName else prev.lastSourcePackage,
                 syncedBpm = parsedBpm ?: prev.syncedBpm,
                 syncedSpo2 = parsedSpo2 ?: prev.syncedSpo2,
@@ -157,10 +177,23 @@ object WatchBridge {
         }
     }
 
-    private fun extractNumber(source: String, keywords: List<String>): String? {
+    private fun extractPattern(source: String, keywords: List<String>, regex: String): String? {
         val lower = source.lowercase(Locale.ROOT)
         if (keywords.none { lower.contains(it) }) return null
-        return Regex("""\d{2,6}""").find(source)?.value
+        val kwPattern = keywords.joinToString("|") { Regex.escape(it) }
+        val beforeKw = Regex("""($regex)\s*(?:$kwPattern)\b""", RegexOption.IGNORE_CASE).find(source)
+        if (beforeKw != null) return beforeKw.groupValues[1]
+        val afterKw = Regex("""(?:$kwPattern)\b\D{0,10}($regex)""", RegexOption.IGNORE_CASE).find(source)
+        if (afterKw != null) return afterKw.groupValues[1]
+        return Regex(regex).find(source)?.value
+    }
+
+    private fun extractSleep(source: String): String? {
+        val lower = source.lowercase(Locale.ROOT)
+        if (!lower.contains("sueño") && !lower.contains("sueno") && !lower.contains("sleep")) return null
+        val hm = Regex("""(\d{1,2})\s*h\s*(\d{1,2})?\s*m?""").find(lower)
+        return hm?.value?.trim()?.uppercase(Locale.ROOT)
+            ?: Regex("""\d{1,2}(?:[.,]\d)?\s*(?:h|hrs|horas)""").find(lower)?.value?.trim()?.uppercase(Locale.ROOT)
     }
 }
 
