@@ -107,19 +107,24 @@ object OverpassPoiHelper {
         val ql = """
             [out:json][timeout:18];
             (
-              nwr["amenity"~"^(police|fire_station|hospital|clinic|pharmacy|fuel|bank|atm|restaurant|fast_food|cafe|ice_cream|place_of_worship|grave_yard|school|university)$"]($bbox);
+              nwr["amenity"~"^(police|fire_station|hospital|clinic|pharmacy|fuel|bank|atm|restaurant|fast_food|cafe|ice_cream|place_of_worship|grave_yard|school|university|post_office|bus_station|studio|communications_tower|internet_cafe)$"]($bbox);
               nwr["shop"~"^(car_parts|motorcycle|car_repair|tyres|mall|supermarket|convenience|hardware|bakery|pastry|confectionery)$"]($bbox);
               nwr["tourism"~"^(hotel|motel|guest_house|attraction|viewpoint)$"]($bbox);
               nwr["place"~"^(square|neighbourhood|suburb|quarter)$"]($bbox);
               nwr["barrier"="toll_booth"]($bbox);
               nwr["junction"="roundabout"]($bbox);
-              nwr["highway"="motorway_junction"]($bbox);
+              nwr["highway"~"^(motorway_junction|bus_stop)$"]($bbox);
               nwr["leisure"="park"]($bbox);
               nwr["waterway"="river"]($bbox);
               nwr["natural"="water"]($bbox);
               nwr["landuse"="cemetery"]($bbox);
+              nwr["studio"="radio"]($bbox);
+              nwr["telecom"="broadcasting"]($bbox);
+              nwr["man_made"="tower"]["tower:type"="communication"]($bbox);
+              nwr["man_made"="mast"]($bbox);
+              nwr["internet_access"="wlan"]($bbox);
             );
-            out center tags 350;
+            out center tags 420;
         """.trimIndent()
 
         val endpoints = listOf(
@@ -178,6 +183,7 @@ object OverpassPoiHelper {
             val rawId = el.optLong("id", i.toLong())
             val rawName = tags.optString("name").trim()
                 .ifEmpty { tags.optString("brand").trim() }
+                .ifEmpty { tags.optString("operator").trim() }
                 .ifEmpty { tags.optString("ref").trim() }
                 .ifEmpty { subtype }
 
@@ -205,6 +211,31 @@ object OverpassPoiHelper {
         val waterway = tags.optString("waterway")
         val natural = tags.optString("natural")
         val landuse = tags.optString("landuse")
+        val studio = tags.optString("studio")
+        val telecom = tags.optString("telecom")
+        val manMade = tags.optString("man_made")
+        val towerType = tags.optString("tower:type")
+        val internetAccess = tags.optString("internet_access")
+
+        // 0. Radio, Antenas y Señal (explícitos primero)
+        if (studio == "radio" || amenity == "studio") {
+            return PoiCategory.RADIO_SENAL to "Emisora / Estudio Radio"
+        }
+        if (telecom == "broadcasting") {
+            return PoiCategory.RADIO_SENAL to "Transmisor / Emisora"
+        }
+        if (amenity == "communications_tower") {
+            return PoiCategory.RADIO_SENAL to "Torre de Comunicaciones"
+        }
+        if (manMade == "tower" && towerType == "communication") {
+            return PoiCategory.RADIO_SENAL to "Antena / Torre Telecom"
+        }
+        if (manMade == "mast") {
+            return PoiCategory.RADIO_SENAL to "Antena / Repetidora"
+        }
+        if (amenity == "internet_cafe") {
+            return PoiCategory.RADIO_SENAL to "Centro Internet / Wi-Fi"
+        }
 
         // 1. Seguridad y Emergencias
         when (amenity) {
@@ -215,8 +246,10 @@ object OverpassPoiHelper {
             "pharmacy" -> return PoiCategory.SEGURIDAD to "Farmacia"
         }
 
-        // 2. Combustible y Vías
+        // 2. Combustible, Vías y Transporte
         if (amenity == "fuel") return PoiCategory.COMBUSTIBLE_VIAS to "Estación de Servicio"
+        if (amenity == "bus_station") return PoiCategory.COMBUSTIBLE_VIAS to "Terminal de Bus"
+        if (highway == "bus_stop") return PoiCategory.COMBUSTIBLE_VIAS to "Parada de Bus"
         if (barrier == "toll_booth") return PoiCategory.COMBUSTIBLE_VIAS to "Peaje"
         if (junction == "roundabout") return PoiCategory.COMBUSTIBLE_VIAS to "Redoma / Rotonda"
         if (highway == "motorway_junction") return PoiCategory.COMBUSTIBLE_VIAS to "Distribuidor Vial"
@@ -237,6 +270,7 @@ object OverpassPoiHelper {
         when (amenity) {
             "bank" -> return PoiCategory.COMERCIOS to "Banco"
             "atm" -> return PoiCategory.COMERCIOS to "Cajero Automático"
+            "post_office" -> return PoiCategory.COMERCIOS to "Correo / Encomiendas"
         }
 
         // 4. Comida y Bebida
@@ -263,7 +297,7 @@ object OverpassPoiHelper {
         if (leisure == "park") return PoiCategory.ALOJAMIENTO_TURISMO to "Parque"
         if (place == "square") return PoiCategory.ALOJAMIENTO_TURISMO to "Plaza"
 
-        // 6. Geografía, Sectores y Otros
+        // 6. Geografía, Educación, Sectores y Otros
         if (waterway == "river") return PoiCategory.GEOGRAFIA_OTROS to "Río"
         if (natural == "water") return PoiCategory.GEOGRAFIA_OTROS to "Cuerpo de Agua"
         when (place) {
@@ -278,6 +312,9 @@ object OverpassPoiHelper {
             "university" -> return PoiCategory.GEOGRAFIA_OTROS to "Universidad"
         }
         if (landuse == "cemetery") return PoiCategory.GEOGRAFIA_OTROS to "Cementerio"
+
+        // 7. Fallback Wi-Fi público si el nodo no pertenece a otra categoría principal
+        if (internetAccess == "wlan") return PoiCategory.RADIO_SENAL to "Punto Wi-Fi / WLAN"
 
         return null
     }

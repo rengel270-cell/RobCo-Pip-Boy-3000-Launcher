@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SouthAmerica
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Terrain
@@ -1544,6 +1545,7 @@ private fun poiCategoryIcon(category: PoiCategory): ImageVector = when (category
     PoiCategory.COMERCIOS -> Icons.Filled.Storefront
     PoiCategory.COMIDA_BEBIDA -> Icons.Filled.Restaurant
     PoiCategory.ALOJAMIENTO_TURISMO -> Icons.Filled.Hotel
+    PoiCategory.RADIO_SENAL -> Icons.Filled.SettingsInputAntenna
     PoiCategory.GEOGRAFIA_OTROS -> Icons.Filled.Public
 }
 

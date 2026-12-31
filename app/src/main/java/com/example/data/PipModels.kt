@@ -97,7 +97,8 @@ enum class PoiCategory(
     COMERCIOS("comercios", "Comercios y Servicios", "COMERCIO", "#38BDF8", "$"),
     COMIDA_BEBIDA("comida", "Comida y Bebida", "COMIDA", "#F472B6", "C"),
     ALOJAMIENTO_TURISMO("turismo", "Alojamiento y Turismo", "TURISMO", "#A78BFA", "H"),
-    GEOGRAFIA_OTROS("geografia", "Geografía, Sectores y Otros", "GEOGRAF.", "#34D399", "G"),
+    RADIO_SENAL("radio", "Radio, Antenas y Señal", "RADIO", "#26FF6B", "R"),
+    GEOGRAFIA_OTROS("geografia", "Geografía, Educación y Otros", "GEOGRAF.", "#34D399", "G"),
 }
 
 data class MapPoi(
