@@ -2,6 +2,7 @@ package com.example.system
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -30,6 +31,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import android.view.Display
 import android.view.Surface
 import androidx.core.content.ContextCompat
@@ -42,6 +44,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+enum class TerminalNetworkType {
+    NONE,
+    WIFI,
+    MOBILE_5G,
+    MOBILE_4G,
+    MOBILE_3G,
+    ETHERNET,
+}
 
 data class BatterySnapshot(
     val percentage: Int,
@@ -99,6 +110,55 @@ class DeviceHardwareController(private val context: Context) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WI-FI OK"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "DATOS"
             else -> "RED OK"
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun isBluetoothEnabled(): Boolean {
+        val adapterEnabled = runCatching {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bm?.adapter?.isEnabled
+        }.getOrNull()
+        if (adapterEnabled != null) return adapterEnabled
+        return runCatching {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BLUETOOTH_ON, 0) != 0
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun getTerminalNetworkType(): TerminalNetworkType {
+        val cm = connectivityManager ?: return TerminalNetworkType.NONE
+        val network = cm.activeNetwork ?: return TerminalNetworkType.NONE
+        val caps = cm.getNetworkCapabilities(network) ?: return TerminalNetworkType.NONE
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return TerminalNetworkType.NONE
+        }
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> TerminalNetworkType.WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> TerminalNetworkType.ETHERNET
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                val hasPhonePerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_PHONE_STATE,
+                ) == PackageManager.PERMISSION_GRANTED
+                val netType = if (hasPhonePerm && tm != null) {
+                    runCatching { tm.dataNetworkType }.getOrDefault(TelephonyManager.NETWORK_TYPE_UNKNOWN)
+                } else {
+                    TelephonyManager.NETWORK_TYPE_UNKNOWN
+                }
+                when (netType) {
+                    TelephonyManager.NETWORK_TYPE_NR -> TerminalNetworkType.MOBILE_5G
+                    TelephonyManager.NETWORK_TYPE_LTE -> TerminalNetworkType.MOBILE_4G
+                    TelephonyManager.NETWORK_TYPE_UMTS,
+                    TelephonyManager.NETWORK_TYPE_HSDPA,
+                    TelephonyManager.NETWORK_TYPE_HSUPA,
+                    TelephonyManager.NETWORK_TYPE_HSPA,
+                    TelephonyManager.NETWORK_TYPE_HSPAP -> TerminalNetworkType.MOBILE_3G
+                    else -> TerminalNetworkType.MOBILE_4G
+                }
+            }
+            else -> TerminalNetworkType.NONE
         }
     }
 

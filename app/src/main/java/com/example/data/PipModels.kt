@@ -1,8 +1,10 @@
 package com.example.data
 
 import androidx.annotation.DrawableRes
+import com.example.ActiveStatusNotification
 import com.example.InterceptedNotification
 import com.example.R
+import com.example.system.TerminalNetworkType
 import com.example.ui.theme.PhosphorPreset
 
 enum class MainTab(val title: String) {
@@ -204,6 +206,24 @@ data class RoutePoint(
     val lon: Double,
 )
 
+data class DownloadedMapZone(
+    val id: String,
+    val name: String,
+    val layerDir: String,
+    val north: Double,
+    val south: Double,
+    val east: Double,
+    val west: Double,
+    val centerLat: Double,
+    val centerLon: Double,
+    val focusZoom: Float,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val tileCount: Int,
+    val estimatedMb: Float,
+    val createdAtMs: Long,
+)
+
 data class RadioStation(
     val id: String,
     val name: String,
@@ -224,6 +244,7 @@ data class PipSettings(
     val hapticsEnabled: Boolean = true,
     val nightModeEnabled: Boolean = false,
     val amoledSleepGuardEnabled: Boolean = true,
+    val fullscreenImmersiveEnabled: Boolean = true,
     val phonePedometerEnabled: Boolean = true,
     val stepGoal: Int = 8000,
 )
@@ -291,6 +312,8 @@ data class PipUiState(
     val onlyPinnedApps: Boolean = false,
     val wifiStatusLabel: String = "WI-FI",
     val isOnline: Boolean = true,
+    val isBluetoothEnabled: Boolean = false,
+    val terminalNetworkType: TerminalNetworkType = TerminalNetworkType.NONE,
     val screenBrightness: Float = -1f,
     val mediaVolume: Float = 0.65f,
     val galleryItems: List<GalleryItem> = defaultGalleryItems(),
@@ -307,13 +330,17 @@ data class PipUiState(
     val mapStyle: MapVisualStyle = MapVisualStyle.FALLOUT_3,
     val mapGreenFilterEnabled: Boolean = true,
     val googleMapsGreenFilterEnabled: Boolean = false,
+    val followGps: Boolean = true,
     val mapZoom: Float = 1.0f,
+    val mapFloatZoom: Float = 14.5f,
     val mapWebZoom: Int = 14,
     val preferWebMap: Boolean = true,
     val mapPanX: Float = 0f,
     val mapPanY: Float = 0f,
     val mapFocusLat: Double? = null,
     val mapFocusLon: Double? = null,
+    val isAreaPickerOpen: Boolean = false,
+    val downloadedZones: List<DownloadedMapZone> = emptyList(),
     val mapSearchQuery: String = "",
     val isSearchingPlaces: Boolean = false,
     val mapSearchResults: List<MapSearchResult> = emptyList(),
@@ -356,6 +383,8 @@ data class PipUiState(
     val watchBatteryText: String = "--",
     val watchSleepText: String = "--",
     val notifications: List<InterceptedNotification> = emptyList(),
+    val activeStatusNotifications: List<ActiveStatusNotification> = emptyList(),
+    val activeStatusNotificationCount: Int = 0,
     val stations: List<RadioStation> = defaultStations(),
     val activeStationId: String = "galaxia",
     val localTracks: List<LocalAudioTrack> = emptyList(),

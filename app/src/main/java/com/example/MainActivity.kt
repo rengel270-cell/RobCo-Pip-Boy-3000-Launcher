@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -8,6 +9,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -20,8 +24,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -49,6 +55,7 @@ import com.example.ui.components.PipMainNavTabs
 import com.example.ui.components.PipNotificationCenterDialog
 import com.example.ui.components.PipScreenFlashlightOverlay
 import com.example.ui.components.PipStatusBanner
+import com.example.ui.components.PipTerminalStatusBar
 import com.example.ui.screens.DataScreen
 import com.example.ui.screens.InvScreen
 import com.example.ui.screens.MapScreen
@@ -70,9 +77,14 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
+        applyImmersiveMode(launcherViewModel.isFullscreenImmersiveEnabled())
         setContent {
             val viewModel = launcherViewModel
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(state.settings.fullscreenImmersiveEnabled) {
+                applyImmersiveMode(state.settings.fullscreenImmersiveEnabled)
+            }
 
             LaunchedEffect(
                 state.settings.amoledSleepGuardEnabled,
@@ -122,6 +134,42 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         launcherViewModel.refreshPermissionFlags()
+        applyImmersiveMode(launcherViewModel.isFullscreenImmersiveEnabled())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveMode(launcherViewModel.isFullscreenImmersiveEnabled())
+        }
+    }
+
+    private fun applyImmersiveMode(fullscreenEnabled: Boolean) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
+
+        val lp = window.attributes
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            window.attributes = lp
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        if (fullscreenEnabled) {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
     }
 }
 
@@ -147,36 +195,56 @@ fun PipBoyLauncherApp(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AmoledBlack)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .background(AmoledBlack),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxSize()
-                .clip(RoundedCornerShape(28.dp))
-                .background(AmoledBlack)
-                .border(2.5.dp, primary, RoundedCornerShape(28.dp)),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(
+            PipTerminalStatusBar(
+                timeCompact = "${state.hoursText}:${state.minutesText}",
+                activeNotifications = state.activeStatusNotifications,
+                totalNotificationCount = state.activeStatusNotificationCount,
+                isDeefitBridgeEnabled = state.isDeefitBridgeEnabled,
+                isBluetoothEnabled = state.isBluetoothEnabled,
+                networkType = state.terminalNetworkType,
+                batteryPct = state.telemetry.batteryPct,
+                isCharging = state.telemetry.isCharging,
+                onClickNotification = viewModel::openStatusNotification,
+                onClickNotificationZone = viewModel::openDataNotificationsTab,
+            )
+
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(AmoledBlack)
+                    .border(2.5.dp, primary, RoundedCornerShape(28.dp)),
             ) {
-                PipHeaderBar(
-                    batteryTempC = state.telemetry.batteryTempC,
-                    batteryPct = state.telemetry.batteryPct,
-                    notificationCount = state.notifications.size.coerceAtLeast(state.hudNotificationCount),
-                    isTorchOn = state.isHardwareTorchOn || state.isScreenTorchActive,
-                    isNightMode = state.settings.nightModeEnabled,
-                    onToggleTorch = viewModel::toggleTorch,
-                    onToggleNightMode = viewModel::toggleNightMode,
-                    onOpenNotifications = viewModel::openNotificationCenter,
-                    weatherTempC = state.telemetry.weatherTempC,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PipHeaderBar(
+                        batteryTempC = state.telemetry.batteryTempC,
+                        batteryPct = state.telemetry.batteryPct,
+                        notificationCount = state.notifications.size.coerceAtLeast(state.hudNotificationCount),
+                        isTorchOn = state.isHardwareTorchOn || state.isScreenTorchActive,
+                        isNightMode = state.settings.nightModeEnabled,
+                        onToggleTorch = viewModel::toggleTorch,
+                        onToggleNightMode = viewModel::toggleNightMode,
+                        onOpenNotifications = viewModel::openNotificationCenter,
+                        weatherTempC = state.telemetry.weatherTempC,
+                    )
 
                 PipMainNavTabs(
                     activeTab = state.activeTab,
@@ -272,10 +340,8 @@ fun PipBoyLauncherApp(
                             onToggleGoogleMapsGreenFilter = viewModel::toggleGoogleMapsGreenFilter,
                             onSelectMapStyle = viewModel::selectMapStyle,
                             onToggleGreenFilter = viewModel::toggleMapGreenFilter,
-                            onTogglePreferWebMap = viewModel::togglePreferWebMap,
+                            onUserExploreMap = viewModel::onUserExploreMap,
                             onAdjustWebZoom = viewModel::adjustWebMapZoom,
-                            onAdjustZoom = viewModel::adjustMapZoom,
-                            onPanMap = viewModel::panMap,
                             onFitVenezuelaBounds = viewModel::fitVenezuelaBounds,
                             onRecenter = viewModel::recenterMap,
                             onSearchQueryChange = viewModel::updateMapSearchQuery,
@@ -292,10 +358,15 @@ fun PipBoyLauncherApp(
                             onSelectAllPoiCategories = viewModel::selectAllPoiCategories,
                             onNavigateToPoi = viewModel::navigateToPoi,
                             onOpenGoogleMapsRoute = viewModel::openGoogleMapsRoute,
+                            onOpenAreaPicker = viewModel::openAreaPicker,
+                            onCloseAreaPicker = viewModel::closeAreaPicker,
+                            onDownloadAreaZone = viewModel::downloadAreaZone,
+                            onGoToDownloadedZone = viewModel::goToDownloadedZone,
+                            onDeleteDownloadedZone = viewModel::deleteDownloadedZone,
                             onCacheVenezuelaRegion = viewModel::cacheVenezuelaRegion,
-                            onCacheDetailedZone = viewModel::cacheDetailedMapZone,
                             onCancelOfflineCache = viewModel::cancelOfflineMapCache,
                             onClearOfflineCache = viewModel::clearOfflineMapCache,
+                            onTileSavedRefresh = viewModel::refreshOfflineMapTileCount,
                             onOpenMotoMode = viewModel::openMotoMode,
                             onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
@@ -327,6 +398,7 @@ fun PipBoyLauncherApp(
                             onToggleHaptics = viewModel::toggleHaptics,
                             onToggleNightMode = viewModel::toggleNightMode,
                             onToggleAmoledSleepGuard = viewModel::toggleAmoledSleepGuard,
+                            onToggleFullscreenImmersive = viewModel::toggleFullscreenImmersive,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,
                             onOpenDeefitBridge = viewModel::openNotificationListenerSettings,
                             onFactoryReset = viewModel::factoryReset,
@@ -341,6 +413,7 @@ fun PipBoyLauncherApp(
                 phosphorColor = primary,
                 modifier = Modifier.fillMaxSize(),
             )
+            }
         }
     }
 

@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Notification
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.text.SimpleDateFormat
@@ -18,6 +20,15 @@ data class InterceptedNotification(
     val text: String,
     val time: String,
     val isDeefitSource: Boolean,
+)
+
+data class ActiveStatusNotification(
+    val key: String,
+    val appPackage: String,
+    val title: String,
+    val iconBitmap: Bitmap? = null,
+    val postTimeMs: Long = 0L,
+    val isDeefitSource: Boolean = false,
 )
 
 data class PipBoyWatchData(
@@ -45,6 +56,8 @@ data class PipBoyWatchData(
     val syncedSystolic: Int? = null,
     val syncedDiastolic: Int? = null,
     val recentNotifications: List<InterceptedNotification> = emptyList(),
+    val activeStatusNotifications: List<ActiveStatusNotification> = emptyList(),
+    val activeStatusNotificationCount: Int = 0,
 )
 
 object WatchBridge {
@@ -61,6 +74,21 @@ object WatchBridge {
 
     fun updateNotificationCount(activeCount: Int) {
         _state.update { it.copy(notificationCount = activeCount) }
+    }
+
+    fun updateActiveStatusNotifications(
+        items: List<ActiveStatusNotification>,
+        totalCount: Int,
+        connected: Boolean = true,
+    ) {
+        _state.update {
+            it.copy(
+                connected = connected,
+                notificationCount = totalCount,
+                activeStatusNotifications = items,
+                activeStatusNotificationCount = totalCount,
+            )
+        }
     }
 
     fun clearNotifications() {
@@ -201,33 +229,94 @@ class DeefitListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        val active = runCatching { activeNotifications }.getOrNull()
-        WatchBridge.setConnected(connected = true, activeCount = active?.size ?: 0)
-        active?.take(10)?.forEach { sbn ->
+        val active = syncActiveStatusNotifications()
+        active.take(10).forEach { sbn ->
             processStatusBarNotification(sbn, active.size)
         }
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
-        WatchBridge.setConnected(connected = false, activeCount = 0)
+        WatchBridge.updateActiveStatusNotifications(
+            items = emptyList(),
+            totalCount = 0,
+            connected = false,
+        )
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         if (sbn == null) return
-        val count = runCatching { activeNotifications?.size ?: 0 }.getOrDefault(0)
-        if (sbn.packageName == packageName) {
-            WatchBridge.updateNotificationCount(count)
-            return
-        }
-        processStatusBarNotification(sbn, count)
+        val active = syncActiveStatusNotifications()
+        if (sbn.packageName == packageName) return
+        processStatusBarNotification(sbn, active.size)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
-        val count = runCatching { activeNotifications?.size ?: 0 }.getOrDefault(0)
-        WatchBridge.updateNotificationCount(count)
+        syncActiveStatusNotifications()
+    }
+
+    private fun syncActiveStatusNotifications(): List<StatusBarNotification> {
+        val raw = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+        val nonSelf = raw.filter { it.packageName != packageName }
+        val packagesWithNonSummary = nonSelf
+            .filter { (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
+            .mapTo(HashSet()) { it.packageName }
+
+        val visible = nonSelf
+            .filter { sbn ->
+                val isSummary = (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+                !isSummary || !packagesWithNonSummary.contains(sbn.packageName)
+            }
+            .sortedByDescending { it.postTime }
+
+        val statusItems = visible.take(12).map { sbn ->
+            val pkg = sbn.packageName.orEmpty()
+            val extras = sbn.notification?.extras
+            val title = (extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                ?: extras?.getString("android.title")).orEmpty().trim()
+            val lowerPkg = pkg.lowercase(Locale.ROOT)
+            val isDeefit = lowerPkg.contains("deefit") ||
+                lowerPkg.contains("qifit") ||
+                lowerPkg.contains("watch")
+            ActiveStatusNotification(
+                key = sbn.key ?: "${pkg}_${sbn.id}_${sbn.postTime}",
+                appPackage = pkg,
+                title = title.ifBlank { pkg },
+                iconBitmap = extractSmallIconBitmap(sbn),
+                postTimeMs = sbn.postTime,
+                isDeefitSource = isDeefit,
+            )
+        }
+        WatchBridge.updateActiveStatusNotifications(
+            items = statusItems,
+            totalCount = visible.size,
+            connected = true,
+        )
+        return visible
+    }
+
+    private fun extractSmallIconBitmap(sbn: StatusBarNotification): Bitmap? {
+        return runCatching {
+            val drawable = sbn.notification?.smallIcon?.loadDrawable(this)
+                ?: run {
+                    @Suppress("DEPRECATION")
+                    val resId = sbn.notification?.icon ?: 0
+                    if (resId != 0 && !sbn.packageName.isNullOrBlank()) {
+                        packageManager.getDrawable(sbn.packageName, resId, null)
+                    } else {
+                        null
+                    }
+                }
+                ?: return null
+            val sizePx = 36
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, sizePx, sizePx)
+            drawable.draw(canvas)
+            bmp
+        }.getOrNull()
     }
 
     private fun processStatusBarNotification(sbn: StatusBarNotification, activeCount: Int) {

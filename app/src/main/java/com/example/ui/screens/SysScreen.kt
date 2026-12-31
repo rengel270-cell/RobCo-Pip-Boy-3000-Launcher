@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,7 @@ fun SysScreen(
     onToggleHaptics: () -> Unit,
     onToggleNightMode: () -> Unit,
     onToggleAmoledSleepGuard: () -> Unit,
+    onToggleFullscreenImmersive: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
     onOpenDeefitBridge: () -> Unit,
     onFactoryReset: () -> Unit,
@@ -153,6 +155,12 @@ fun SysScreen(
         PipPanelBox {
             Text("PREFERENCIAS DE TERMINAL", style = MaterialTheme.typography.titleSmall, color = primary)
             Spacer(Modifier.height(6.dp))
+            ToggleRow(
+                label = "PANTALLA COMPLETA (OCULTAR BARRA SUPERIOR)",
+                checked = s.fullscreenImmersiveEnabled,
+                onCheckedChange = onToggleFullscreenImmersive,
+                tag = "switch_fullscreen_immersive",
+            )
             ToggleRow("MODO NOCTURNO (ATENUAR VERDE)", s.nightModeEnabled, onToggleNightMode, "switch_night_mode")
             ToggleRow("EVITAR PANTALLA ENCENDIDA", s.amoledSleepGuardEnabled, onToggleAmoledSleepGuard, "switch_amoled_sleep")
             ToggleRow("RELOJ FORMATO 24H", s.use24HourClock, onToggle24H, "switch_24h")
@@ -265,11 +273,19 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.bright)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.bright,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+        )
         Switch(
             checked = checked,
             onCheckedChange = { onCheckedChange() },

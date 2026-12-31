@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,19 +23,30 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FilterCenterFocus
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -45,28 +58,353 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.ActiveStatusNotification
 import com.example.InterceptedNotification
 import com.example.R
 import com.example.data.GalleryItem
 import com.example.data.MainTab
+import com.example.system.TerminalNetworkType
+import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.LocalPipPalette
+
+@Composable
+fun PipTerminalStatusBar(
+    timeCompact: String,
+    activeNotifications: List<ActiveStatusNotification>,
+    totalNotificationCount: Int,
+    isDeefitBridgeEnabled: Boolean,
+    isBluetoothEnabled: Boolean,
+    networkType: TerminalNetworkType,
+    batteryPct: Int,
+    isCharging: Boolean,
+    onClickNotification: (ActiveStatusNotification) -> Unit,
+    onClickNotificationZone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val maxVisibleIcons = 5
+    val visibleIcons = remember(activeNotifications) {
+        activeNotifications.take(maxVisibleIcons)
+    }
+    val effectiveTotal = totalNotificationCount.coerceAtLeast(activeNotifications.size)
+    val overflowCount = (effectiveTotal - visibleIcons.size).coerceAtLeast(0)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(AmoledBlack)
+            .testTag("pip_terminal_status_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // LEFT: Compact clock + active notification monochrome phosphor icons
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = timeCompact,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primary,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("status_bar_clock"),
+                )
+
+                Text(
+                    text = "|",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .widthIn(min = 48.dp)
+                        .clickable { onClickNotificationZone() }
+                        .testTag("status_bar_notifications_zone"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (visibleIcons.isEmpty()) {
+                        if (!isDeefitBridgeEnabled) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsOff,
+                                contentDescription = "Acceso a avisos desactivado",
+                                tint = palette.mid,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    } else {
+                        visibleIcons.forEach { notif ->
+                            val imgBitmap = remember(notif.key, notif.iconBitmap) {
+                                notif.iconBitmap?.asImageBitmap()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .clickable { onClickNotification(notif) }
+                                    .padding(horizontal = 2.dp)
+                                    .testTag("status_bar_notif_icon_${notif.appPackage}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (imgBitmap != null) {
+                                    Image(
+                                        bitmap = imgBitmap,
+                                        contentDescription = notif.title,
+                                        colorFilter = ColorFilter.tint(primary),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = fallbackIconForPackage(notif.appPackage, notif.isDeefitSource),
+                                        contentDescription = notif.title,
+                                        tint = primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (overflowCount > 0) {
+                            Text(
+                                text = "+$overflowCount",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primary,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("status_bar_notif_overflow"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // RIGHT: Bluetooth (if on) + Wi-Fi / Mobile (4G/5G) + Segmented Battery + %
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.padding(start = 6.dp),
+            ) {
+                if (isBluetoothEnabled) {
+                    Icon(
+                        imageVector = Icons.Filled.Bluetooth,
+                        contentDescription = "Bluetooth encendido",
+                        tint = primary,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .testTag("status_bar_bluetooth"),
+                    )
+                }
+
+                when (networkType) {
+                    TerminalNetworkType.WIFI -> {
+                        Icon(
+                            imageVector = Icons.Filled.Wifi,
+                            contentDescription = "Wi-Fi activo",
+                            tint = primary,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .testTag("status_bar_wifi"),
+                        )
+                    }
+                    TerminalNetworkType.MOBILE_5G,
+                    TerminalNetworkType.MOBILE_4G,
+                    TerminalNetworkType.MOBILE_3G -> {
+                        val badge = when (networkType) {
+                            TerminalNetworkType.MOBILE_5G -> "5G"
+                            TerminalNetworkType.MOBILE_3G -> "3G"
+                            else -> "4G"
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(1.dp),
+                            modifier = Modifier.testTag("status_bar_mobile_data"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SignalCellularAlt,
+                                contentDescription = "Datos móviles $badge",
+                                tint = primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = badge,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    TerminalNetworkType.ETHERNET -> {
+                        Text(
+                            text = "ETH",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primary,
+                            maxLines = 1,
+                        )
+                    }
+                    TerminalNetworkType.NONE -> {
+                        Icon(
+                            imageVector = Icons.Filled.WifiOff,
+                            contentDescription = "Sin conexión de red",
+                            tint = palette.mid,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .testTag("status_bar_offline"),
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.testTag("status_bar_battery"),
+                ) {
+                    SegmentedTerminalBattery(
+                        batteryPct = batteryPct,
+                        primary = primary,
+                        dim = primary.copy(alpha = 0.22f),
+                    )
+                    if (isCharging) {
+                        Icon(
+                            imageVector = Icons.Filled.Bolt,
+                            contentDescription = "Cargando batería",
+                            tint = primary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    Text(
+                        text = "${batteryPct.coerceIn(0, 100)}%",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(primary.copy(alpha = 0.78f)),
+        )
+    }
+}
+
+@Composable
+private fun SegmentedTerminalBattery(
+    batteryPct: Int,
+    primary: Color,
+    dim: Color,
+) {
+    val pct = batteryPct.coerceIn(0, 100)
+    val totalSegments = 5
+    val litSegments = when {
+        pct <= 0 -> 0
+        pct <= 15 -> 1
+        else -> ((pct + 19) / 20).coerceIn(1, totalSegments)
+    }
+
+    Canvas(
+        modifier = Modifier.size(width = 24.dp, height = 11.dp),
+    ) {
+        val nubW = 2.dp.toPx()
+        val bodyW = size.width - nubW - 1.dp.toPx()
+        val bodyH = size.height
+
+        drawRect(
+            color = primary,
+            topLeft = Offset.Zero,
+            size = Size(bodyW, bodyH),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        val nubH = bodyH * 0.48f
+        drawRect(
+            color = primary,
+            topLeft = Offset(bodyW + 0.5.dp.toPx(), (bodyH - nubH) / 2f),
+            size = Size(nubW, nubH),
+        )
+
+        val pad = 2.dp.toPx()
+        val gap = 1.dp.toPx()
+        val innerW = (bodyW - pad * 2f - gap * (totalSegments - 1)).coerceAtLeast(1f)
+        val segW = innerW / totalSegments
+        val segH = (bodyH - pad * 2f).coerceAtLeast(1f)
+
+        for (i in 0 until totalSegments) {
+            val left = pad + i * (segW + gap)
+            drawRect(
+                color = if (i < litSegments) primary else dim,
+                topLeft = Offset(left, pad),
+                size = Size(segW, segH),
+            )
+        }
+    }
+}
+
+private fun fallbackIconForPackage(pkg: String, isDeefitSource: Boolean): ImageVector {
+    if (isDeefitSource) return Icons.Filled.Watch
+    val p = pkg.lowercase()
+    return when {
+        p.contains("whatsapp") || p.contains("telegram") || p.contains("messaging") || p.contains("mms") || p.contains("sms") ->
+            Icons.AutoMirrored.Filled.Message
+        p.contains("gmail") || p.contains("mail") || p.contains("outlook") ->
+            Icons.Filled.Email
+        p.contains("dialer") || p.contains("telecom") || p.contains("phone") ->
+            Icons.Filled.Phone
+        p.contains("music") || p.contains("spotify") || p.contains("youtube") ->
+            Icons.Filled.MusicNote
+        else -> Icons.Filled.Notifications
+    }
+}
 
 @Composable
 fun PipHeaderBar(

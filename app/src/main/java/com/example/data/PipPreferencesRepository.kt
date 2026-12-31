@@ -33,11 +33,26 @@ data class PersistedSnapshot(
     val quests: List<QuestItem>,
     val notes: List<HoloNote>,
     val waypoints: List<MapWaypoint>,
+    val downloadedZones: List<DownloadedMapZone>,
     val specialValues: Map<String, Int>,
     val activePerkIds: Set<String>,
 )
 
 class PipPreferencesRepository(private val context: Context) {
+
+    private val displayPrefs = context.getSharedPreferences(DISPLAY_PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun readFullscreenImmersiveSync(): Boolean =
+        displayPrefs.getBoolean(KEY_FULLSCREEN_HIDE_STATUS_BAR, true)
+
+    fun saveFullscreenImmersiveSync(enabled: Boolean) {
+        displayPrefs.edit().putBoolean(KEY_FULLSCREEN_HIDE_STATUS_BAR, enabled).apply()
+    }
+
+    private companion object {
+        const val DISPLAY_PREFS_NAME = "pipboy_display_prefs"
+        const val KEY_FULLSCREEN_HIDE_STATUS_BAR = "fullscreen_hide_status_bar"
+    }
 
     private object Keys {
         val PRESET = stringPreferencesKey("preset_id")
@@ -65,6 +80,7 @@ class PipPreferencesRepository(private val context: Context) {
         val QUESTS_JSON = stringPreferencesKey("quests_json")
         val NOTES_JSON = stringPreferencesKey("notes_json")
         val WAYPOINTS_JSON = stringPreferencesKey("waypoints_json")
+        val DOWNLOADED_ZONES_JSON = stringPreferencesKey("downloaded_zones_json")
         val SPECIAL_JSON = stringPreferencesKey("special_json")
         val ACTIVE_PERKS = stringSetPreferencesKey("active_perks")
     }
@@ -81,6 +97,7 @@ class PipPreferencesRepository(private val context: Context) {
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             nightModeEnabled = prefs[Keys.NIGHT_MODE] ?: false,
             amoledSleepGuardEnabled = prefs[Keys.AMOLED_SLEEP_GUARD] ?: true,
+            fullscreenImmersiveEnabled = readFullscreenImmersiveSync(),
             phonePedometerEnabled = prefs[Keys.PHONE_PEDOMETER] ?: true,
             stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
         )
@@ -111,12 +128,14 @@ class PipPreferencesRepository(private val context: Context) {
             quests = decodeQuests(prefs[Keys.QUESTS_JSON]),
             notes = decodeNotes(prefs[Keys.NOTES_JSON]),
             waypoints = decodeWaypoints(prefs[Keys.WAYPOINTS_JSON]),
+            downloadedZones = decodeDownloadedZones(prefs[Keys.DOWNLOADED_ZONES_JSON]),
             specialValues = decodeSpecial(prefs[Keys.SPECIAL_JSON]),
             activePerkIds = prefs[Keys.ACTIVE_PERKS] ?: defaultPerks().filter { it.active }.map { it.id }.toSet(),
         )
     }
 
     suspend fun saveSettings(settings: PipSettings) {
+        saveFullscreenImmersiveSync(settings.fullscreenImmersiveEnabled)
         context.pipDataStore.edit { prefs ->
             prefs[Keys.PRESET] = settings.preset.id
             prefs[Keys.SCANLINE_OPACITY] = settings.scanlineOpacity
@@ -217,6 +236,32 @@ class PipPreferencesRepository(private val context: Context) {
         context.pipDataStore.edit { it[Keys.WAYPOINTS_JSON] = arr.toString() }
     }
 
+    suspend fun saveDownloadedZones(zones: List<DownloadedMapZone>) {
+        val arr = JSONArray()
+        zones.forEach { z ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", z.id)
+                    put("name", z.name)
+                    put("layerDir", z.layerDir)
+                    put("north", z.north)
+                    put("south", z.south)
+                    put("east", z.east)
+                    put("west", z.west)
+                    put("centerLat", z.centerLat)
+                    put("centerLon", z.centerLon)
+                    put("focusZoom", z.focusZoom.toDouble())
+                    put("minZoom", z.minZoom)
+                    put("maxZoom", z.maxZoom)
+                    put("tileCount", z.tileCount)
+                    put("estimatedMb", z.estimatedMb.toDouble())
+                    put("createdAtMs", z.createdAtMs)
+                },
+            )
+        }
+        context.pipDataStore.edit { it[Keys.DOWNLOADED_ZONES_JSON] = arr.toString() }
+    }
+
     suspend fun saveSpecialValues(values: Map<String, Int>) {
         val obj = JSONObject()
         values.forEach { (k, v) -> obj.put(k, v) }
@@ -228,6 +273,7 @@ class PipPreferencesRepository(private val context: Context) {
     }
 
     suspend fun resetDefaults() {
+        saveFullscreenImmersiveSync(true)
         context.pipDataStore.edit { it.clear() }
     }
 
@@ -292,6 +338,37 @@ class PipPreferencesRepository(private val context: Context) {
                 }
             }
         }.getOrElse { defaultWaypoints() }
+    }
+
+    private fun decodeDownloadedZones(raw: String?): List<DownloadedMapZone> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        DownloadedMapZone(
+                            id = o.getString("id"),
+                            name = o.getString("name"),
+                            layerDir = o.optString("layerDir", "streets"),
+                            north = o.getDouble("north"),
+                            south = o.getDouble("south"),
+                            east = o.getDouble("east"),
+                            west = o.getDouble("west"),
+                            centerLat = o.getDouble("centerLat"),
+                            centerLon = o.getDouble("centerLon"),
+                            focusZoom = o.optDouble("focusZoom", 13.0).toFloat(),
+                            minZoom = o.optInt("minZoom", 9),
+                            maxZoom = o.optInt("maxZoom", 15),
+                            tileCount = o.optInt("tileCount", 0),
+                            estimatedMb = o.optDouble("estimatedMb", 0.0).toFloat(),
+                            createdAtMs = o.optLong("createdAtMs", 0L),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
     }
 
     private fun decodeSpecial(raw: String?): Map<String, Int> {

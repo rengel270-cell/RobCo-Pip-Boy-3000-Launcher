@@ -7,8 +7,10 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ActiveStatusNotification
 import com.example.WatchBridge
 import com.example.data.DataSubTab
+import com.example.data.DownloadedMapZone
 import com.example.data.GalleryItem
 import com.example.data.HoloNote
 import com.example.data.InvSubTab
@@ -34,12 +36,14 @@ import com.example.data.VaultMood
 import com.example.data.defaultPerks
 import com.example.data.defaultSpecialAttrs
 import com.example.system.DeviceHardwareController
+import com.example.system.MapCacheLayer
 import com.example.system.OfflineMapHelper
 import com.example.system.OverpassPoiHelper
 import com.example.system.PipRadioEngine
 import com.example.system.PpgCameraScanner
 import com.example.system.WeatherService
 import com.example.ui.theme.PhosphorPreset
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,12 +67,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(
         PipUiState(
+            settings = PipSettings(fullscreenImmersiveEnabled = repo.readFullscreenImmersiveSync()),
             mediaVolume = hardware.getMediaVolumeNormalized(),
             wifiStatusLabel = hardware.getWifiStatusLabel(),
             isOnline = hardware.isNetworkOnline(),
+            isBluetoothEnabled = hardware.isBluetoothEnabled(),
+            terminalNetworkType = hardware.getTerminalNetworkType(),
         ),
     )
     val uiState: StateFlow<PipUiState> = _uiState.asStateFlow()
+
+    fun isFullscreenImmersiveEnabled(): Boolean = _uiState.value.settings.fullscreenImmersiveEnabled
 
     private var pinnedPackages: Set<String> = emptySet()
     private var ppgJob: Job? = null
@@ -98,7 +107,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         refreshInstalledApps()
         refreshOfflineMapTileCount()
         loadCachedPoisFromDisk()
-        viewModelScope.launch { OfflineMapHelper.ensureLeafletAssetsCached(getApplication()) }
         fetchWeatherIfNeeded(force = true)
         appendLog("Núcleo ROBCO PIP-OS v3.00 inicializado.")
     }
@@ -126,6 +134,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         quests = snap.quests,
                         notes = snap.notes,
                         waypoints = snap.waypoints,
+                        downloadedZones = snap.downloadedZones,
                         specialAttrs = updatedSpecial,
                         perks = updatedPerks,
                         mapPrimaryMode = if (isFirstRestore) snap.mapPrimaryMode else state.mapPrimaryMode,
@@ -134,6 +143,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         googleMapsGreenFilterEnabled = if (isFirstRestore) snap.googleMapsGreenFilterEnabled else state.googleMapsGreenFilterEnabled,
                         mapZoom = if (isFirstRestore) snap.mapZoom else state.mapZoom,
                         mapWebZoom = if (isFirstRestore) snap.mapWebZoom else state.mapWebZoom,
+                        mapFloatZoom = if (isFirstRestore) snap.mapWebZoom.toFloat().coerceIn(5f, 19f) else state.mapFloatZoom,
                         preferWebMap = if (isFirstRestore) snap.preferWebMap else state.preferWebMap,
                         selectedMusicFolders = if (isFirstRestore) snap.selectedMusicFolders else state.selectedMusicFolders,
                         savedSafFolderUris = if (isFirstRestore) snap.savedSafFolderUris else state.savedSafFolderUris,
@@ -192,6 +202,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         watchBatteryText = bridge.batteryWatch,
                         watchSleepText = bridge.sleepWatch,
                         notifications = bridge.recentNotifications,
+                        activeStatusNotifications = bridge.activeStatusNotifications,
+                        activeStatusNotificationCount = bridge.activeStatusNotificationCount,
                         lastDeefitAlertTimestampMs = if (isNewSync) nowMs else state.lastDeefitAlertTimestampMs,
                         telemetry = state.telemetry.copy(
                             bpm = bridge.syncedBpm ?: state.telemetry.bpm,
@@ -228,6 +240,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val listenerEnabled = hardware.isNotificationListenerEnabled()
                 val wifiLabel = hardware.getWifiStatusLabel()
                 val online = hardware.isNetworkOnline()
+                val bluetoothEnabled = hardware.isBluetoothEnabled()
+                val networkType = hardware.getTerminalNetworkType()
 
                 val nowMs = System.currentTimeMillis()
                 _uiState.update { state ->
@@ -245,6 +259,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         fullDateText = fullDateStr,
                         wifiStatusLabel = wifiLabel,
                         isOnline = online,
+                        isBluetoothEnabled = bluetoothEnabled,
+                        terminalNetworkType = networkType,
                         isDeefitBridgeEnabled = listenerEnabled || WatchBridge.state.value.connected,
                         telemetry = state.telemetry.copy(
                             batteryPct = battery.percentage,
@@ -683,6 +699,27 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             setStatus("BRIDGE // No se pudo abrir $appPackage directamente.")
         }
+    }
+
+    fun openStatusNotification(notif: ActiveStatusNotification) {
+        haptic()
+        val launched = notif.appPackage.isNotBlank() && hardware.launchApp(notif.appPackage)
+        if (launched) {
+            setStatus("TERMINAL // Abriendo ${notif.title}...")
+        } else {
+            openDataNotificationsTab()
+        }
+    }
+
+    fun openDataNotificationsTab() {
+        haptic()
+        _uiState.update {
+            it.copy(
+                activeTab = MainTab.DATA,
+                dataSubTab = DataSubTab.REGISTRO,
+            )
+        }
+        setStatus("DATA // Registro de avisos y eventos del terminal.")
     }
 
     // STAT & VaultMood actions
@@ -1185,9 +1222,32 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         persistMapPrefs()
     }
 
+    fun onUserExploreMap(lat: Double, lon: Double, zoomFloat: Float) {
+        val clampedFloat = zoomFloat.coerceIn(5f, 19f)
+        val clampedInt = clampedFloat.roundToInt().coerceIn(5, 19)
+        lastViewportCenterLat = lat
+        lastViewportCenterLon = lon
+        _uiState.update {
+            it.copy(
+                followGps = false,
+                mapFocusLat = lat,
+                mapFocusLon = lon,
+                mapFloatZoom = clampedFloat,
+                mapWebZoom = clampedInt,
+            )
+        }
+    }
+
     fun adjustWebMapZoom(delta: Int) {
         haptic()
-        _uiState.update { it.copy(mapWebZoom = (it.mapWebZoom + delta).coerceIn(5, 20)) }
+        _uiState.update { state ->
+            val nextFloat = (state.mapFloatZoom + delta).coerceIn(5f, 19f)
+            state.copy(
+                followGps = false,
+                mapFloatZoom = nextFloat,
+                mapWebZoom = nextFloat.roundToInt().coerceIn(5, 19),
+            )
+        }
         persistMapPrefs()
     }
 
@@ -1200,6 +1260,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun panMap(dx: Float, dy: Float) {
         _uiState.update {
             it.copy(
+                followGps = false,
                 mapPanX = (it.mapPanX + dx).coerceIn(-0.6f, 0.6f),
                 mapPanY = (it.mapPanY + dy).coerceIn(-0.6f, 0.6f),
             )
@@ -1208,10 +1269,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun fitVenezuelaBounds() {
         haptic()
+        lastViewportCenterLat = 6.42
+        lastViewportCenterLon = -66.58
         _uiState.update {
             it.copy(
+                followGps = false,
                 mapFocusLat = 6.42,
                 mapFocusLon = -66.58,
+                mapFloatZoom = 6.0f,
                 mapWebZoom = 6,
                 mapPanX = 0f,
                 mapPanY = 0f,
@@ -1219,16 +1284,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         }
         persistMapPrefs()
-        setStatus("MAP // Vista completa de Venezuela (Zoom 5-20 desbloqueado).")
+        setStatus("MAP // Vista completa de Venezuela (exploración libre).")
     }
 
     fun recenterMap() {
         haptic()
         _uiState.update {
             it.copy(
+                followGps = true,
                 mapPanX = 0f,
                 mapPanY = 0f,
                 mapZoom = 1f,
+                mapFloatZoom = 15.5f,
                 mapWebZoom = 15,
                 mapFocusLat = null,
                 mapFocusLon = null,
@@ -1238,7 +1305,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (hardware.hasLocationPermission()) {
             refreshPermissionFlags()
         }
-        setStatus("MAP // Mapa recentrado en ubicación actual.")
+        setStatus("MAP // Seguimiento GPS reactivado.")
     }
 
     private fun loadCachedPoisFromDisk() {
@@ -1406,8 +1473,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun selectSearchResult(result: MapSearchResult) {
         haptic()
         val shortName = result.name.substringBefore(",").trim().ifEmpty { result.name }
+        lastViewportCenterLat = result.lat
+        lastViewportCenterLon = result.lon
         _uiState.update {
             it.copy(
+                followGps = false,
                 mapFocusLat = result.lat,
                 mapFocusLon = result.lon,
                 mapDestinationLat = result.lat,
@@ -1416,6 +1486,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 mapSearchResults = emptyList(),
                 mapPanX = 0f,
                 mapPanY = 0f,
+                mapFloatZoom = 15.5f,
                 mapWebZoom = 15,
                 routePoints = emptyList(),
                 routeDistanceKm = null,
@@ -1552,30 +1623,57 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun cacheDetailedMapZone() {
-        if (_uiState.value.isCachingOfflineMap) return
+    fun openAreaPicker() {
         haptic()
-        val s = _uiState.value
-        val lat = lastViewportCenterLat ?: s.mapDestinationLat ?: s.mapFocusLat ?: s.telemetry.latitude ?: 8.1222
-        val lon = lastViewportCenterLon ?: s.mapDestinationLon ?: s.mapFocusLon ?: s.telemetry.longitude ?: -63.5497
-        val layer = OfflineMapHelper.layerForStyle(s.mapStyle)
-        val totalExpected = OfflineMapHelper.buildDetailedZoneJobs(lat, lon).size
+        _uiState.update { it.copy(isAreaPickerOpen = true) }
+    }
+
+    fun closeAreaPicker() {
+        haptic()
+        _uiState.update { it.copy(isAreaPickerOpen = false) }
+    }
+
+    fun downloadAreaZone(
+        zoneName: String,
+        layer: MapCacheLayer,
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+        centerLat: Double,
+        centerLon: Double,
+        focusZoom: Float,
+    ) {
+        if (_uiState.value.isCachingOfflineMap) return
+        val estimate = OfflineMapHelper.estimateAreaDownload(north, south, east, west, layer)
+        if (estimate.exceeds100Mb) {
+            setStatus("MAP // El área supera los 100 MB. Acerca el zoom para descargar.")
+            return
+        }
+        haptic()
+        val cleanName = zoneName.trim().ifEmpty {
+            String.format(Locale.US, "Zona %.2f, %.2f", centerLat, centerLon)
+        }
         _uiState.update {
             it.copy(
                 isCachingOfflineMap = true,
-                offlineMapCacheLabel = "ZONA ACTUAL (Z11-Z16 · ${layer.label})",
+                offlineMapCacheLabel = "$cleanName (Z${estimate.minZoom}-Z${estimate.maxZoom} · ${layer.label})",
                 offlineMapCacheDone = 0,
-                offlineMapCacheTotal = totalExpected,
+                offlineMapCacheTotal = estimate.tileCount,
             )
         }
-        setStatus("MAP // Descargando zona actual (Zoom 11-16) en ${layer.label}...")
+        setStatus("MAP // Descargando '$cleanName' (${estimate.tileCount} teselas)...")
         offlineCacheJob?.cancel()
         offlineCacheJob = viewModelScope.launch {
-            OfflineMapHelper.cacheDetailedZone(
+            OfflineMapHelper.cacheAreaBounds(
                 context = getApplication(),
-                lat = lat,
-                lon = lon,
                 layer = layer,
+                north = north,
+                south = south,
+                east = east,
+                west = west,
+                minZoom = estimate.minZoom,
+                maxZoom = estimate.maxZoom,
             ) { done, total ->
                 _uiState.update {
                     it.copy(
@@ -1587,18 +1685,107 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val (count, bytes) = withContext(Dispatchers.IO) {
                 OfflineMapHelper.getCacheStats(getApplication())
             }
+            val newZone = DownloadedMapZone(
+                id = "zone_${System.currentTimeMillis()}",
+                name = cleanName,
+                layerDir = layer.dirName,
+                north = north,
+                south = south,
+                east = east,
+                west = west,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                focusZoom = focusZoom.coerceIn(9f, 16f),
+                minZoom = estimate.minZoom,
+                maxZoom = estimate.maxZoom,
+                tileCount = estimate.tileCount,
+                estimatedMb = estimate.estimatedMb.toFloat(),
+                createdAtMs = System.currentTimeMillis(),
+            )
+            val updatedZones = listOf(newZone) + _uiState.value.downloadedZones
+            repo.saveDownloadedZones(updatedZones)
             _uiState.update {
                 it.copy(
                     isCachingOfflineMap = false,
                     offlineMapCacheLabel = "",
                     cachedOfflineTileCount = count,
                     cachedOfflineBytes = bytes,
+                    downloadedZones = updatedZones,
                 )
             }
-            val mb = bytes / (1024.0 * 1024.0)
-            appendLog(String.format(Locale.US, "Zona actual guardada (%s): %d teselas (%.1f MB).", layer.label, count, mb))
-            setStatus(String.format(Locale.US, "MAP // Zona actual guardada (%d teselas · %.1f MB).", count, mb))
+            val totalMb = bytes / (1024.0 * 1024.0)
+            appendLog(String.format(Locale.US, "Zona '%s' guardada (%d tiles · %.1f MB total).", cleanName, estimate.tileCount, totalMb))
+            setStatus(String.format(Locale.US, "MAP // Zona '%s' lista offline (%.1f MB).", cleanName, estimate.estimatedMb))
         }
+    }
+
+    fun goToDownloadedZone(zone: DownloadedMapZone) {
+        haptic()
+        lastViewportCenterLat = zone.centerLat
+        lastViewportCenterLon = zone.centerLon
+        _uiState.update { state ->
+            val nextStyle = when (zone.layerDir) {
+                MapCacheLayer.SATELLITE.dirName -> MapVisualStyle.SATELLITE
+                else -> if (state.mapStyle == MapVisualStyle.SATELLITE) MapVisualStyle.REAL_STREETS else state.mapStyle
+            }
+            state.copy(
+                mapPrimaryMode = MapPrimaryMode.OFFLINE_LOCAL,
+                isAreaPickerOpen = false,
+                followGps = false,
+                mapStyle = nextStyle,
+                mapGreenFilterEnabled = nextStyle.defaultGreenFilter,
+                mapFocusLat = zone.centerLat,
+                mapFocusLon = zone.centerLon,
+                mapFloatZoom = zone.focusZoom.coerceIn(5f, 19f),
+                mapWebZoom = zone.focusZoom.roundToInt().coerceIn(5, 19),
+            )
+        }
+        persistMapPrefs()
+        setStatus("MAP // Centrado en zona '${zone.name}'.")
+    }
+
+    fun deleteDownloadedZone(zoneId: String) {
+        haptic()
+        val current = _uiState.value.downloadedZones
+        val target = current.firstOrNull { it.id == zoneId } ?: return
+        val remaining = current.filterNot { it.id == zoneId }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                OfflineMapHelper.deleteZoneTiles(getApplication(), target, remaining)
+            }
+            repo.saveDownloadedZones(remaining)
+            val (count, bytes) = withContext(Dispatchers.IO) {
+                OfflineMapHelper.getCacheStats(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    downloadedZones = remaining,
+                    cachedOfflineTileCount = count,
+                    cachedOfflineBytes = bytes,
+                )
+            }
+            setStatus("MAP // Zona '${target.name}' eliminada.")
+        }
+    }
+
+    fun cacheDetailedMapZone() {
+        if (_uiState.value.isCachingOfflineMap) return
+        val s = _uiState.value
+        val lat = lastViewportCenterLat ?: s.mapDestinationLat ?: s.mapFocusLat ?: s.telemetry.latitude ?: 8.1222
+        val lon = lastViewportCenterLon ?: s.mapDestinationLon ?: s.mapFocusLon ?: s.telemetry.longitude ?: -63.5497
+        val layer = OfflineMapHelper.layerForStyle(s.mapStyle)
+        val delta = 0.04
+        downloadAreaZone(
+            zoneName = "Zona rápida",
+            layer = layer,
+            north = lat + delta,
+            south = lat - delta,
+            east = lon + delta,
+            west = lon - delta,
+            centerLat = lat,
+            centerLon = lon,
+            focusZoom = 14f,
+        )
     }
 
     fun cancelOfflineMapCache() {
@@ -1627,6 +1814,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             withContext(Dispatchers.IO) {
                 OfflineMapHelper.clearTileCache(getApplication())
             }
+            repo.saveDownloadedZones(emptyList())
             _uiState.update {
                 it.copy(
                     isCachingOfflineMap = false,
@@ -1635,13 +1823,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     offlineMapCacheTotal = 0,
                     cachedOfflineTileCount = 0,
                     cachedOfflineBytes = 0L,
+                    downloadedZones = emptyList(),
                 )
             }
             setStatus("MAP // Caché offline eliminada (0 MB).")
         }
     }
 
-    private fun refreshOfflineMapTileCount() {
+    fun refreshOfflineMapTileCount() {
         viewModelScope.launch(Dispatchers.IO) {
             val (count, bytes) = OfflineMapHelper.getCacheStats(getApplication())
             _uiState.update {
@@ -2055,8 +2244,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun toggleFullscreenImmersive() {
+        haptic()
+        val next = !_uiState.value.settings.fullscreenImmersiveEnabled
+        repo.saveFullscreenImmersiveSync(next)
+        updateSettings(_uiState.value.settings.copy(fullscreenImmersiveEnabled = next))
+        setStatus(
+            if (next) {
+                "SYS // Pantalla completa inmersiva activada (barra superior oculta)."
+            } else {
+                "SYS // Barra de estado superior visible."
+            },
+        )
+    }
+
     fun factoryReset() {
         haptic()
+        repo.saveFullscreenImmersiveSync(true)
         viewModelScope.launch {
             repo.resetDefaults()
             _uiState.update { it.copy(settings = PipSettings(), screenBrightness = -1f) }

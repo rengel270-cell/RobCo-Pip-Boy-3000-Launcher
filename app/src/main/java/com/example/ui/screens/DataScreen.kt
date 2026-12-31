@@ -297,13 +297,14 @@ private fun DataLogsContent(state: PipUiState) {
     val primary = MaterialTheme.colorScheme.primary
 
     PipPanelBox(highlighted = state.isDeefitBridgeEnabled) {
+        val totalLogs = state.notifications.size + state.activeStatusNotifications.size
         Text(
-            text = "SEÑALES DEEFIT & NOTIFICACIONES (${state.notifications.size})",
+            text = "SEÑALES DEEFIT & NOTIFICACIONES ($totalLogs)",
             style = MaterialTheme.typography.titleSmall,
             color = primary,
         )
         Spacer(Modifier.height(6.dp))
-        if (state.notifications.isEmpty()) {
+        if (state.notifications.isEmpty() && state.activeStatusNotifications.isEmpty()) {
             Text(
                 text = if (state.isDeefitBridgeEnabled) {
                     "Puente activo. Esperando notificaciones de Deefit Pro o del sistema..."
@@ -314,6 +315,14 @@ private fun DataLogsContent(state: PipUiState) {
                 color = palette.mid,
             )
         } else {
+            state.activeStatusNotifications.forEach { active ->
+                Text(
+                    text = "[ACTIVO] ${if (active.isDeefitSource) "[DEEFIT] " else ""}${active.title}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = primary,
+                    modifier = Modifier.padding(vertical = 2.dp),
+                )
+            }
             state.notifications.forEach { notif ->
                 Text(
                     text = "[${notif.time}] ${if (notif.isDeefitSource) "[DEEFIT] " else ""}${notif.title}: ${notif.text}",
