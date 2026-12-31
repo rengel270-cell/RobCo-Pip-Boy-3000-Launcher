@@ -24,6 +24,7 @@ import com.example.data.MusicFolder
 import com.example.data.PipPreferencesRepository
 import com.example.data.PipSettings
 import com.example.data.PipUiState
+import com.example.data.PoiCategory
 import com.example.data.QuestItem
 import com.example.data.RadioStation
 import com.example.data.RoutePoint
@@ -33,6 +34,7 @@ import com.example.data.defaultPerks
 import com.example.data.defaultSpecialAttrs
 import com.example.system.DeviceHardwareController
 import com.example.system.OfflineMapHelper
+import com.example.system.OverpassPoiHelper
 import com.example.system.PipRadioEngine
 import com.example.system.PpgCameraScanner
 import com.example.system.WeatherService
@@ -75,9 +77,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var offlineCacheJob: Job? = null
     private var searchPlacesJob: Job? = null
     private var osrmRouteJob: Job? = null
+    private var poiJob: Job? = null
     private var motoJob: Job? = null
     private var lastMotoLocation: Location? = null
     private var lastPedometerEnabled: Boolean? = null
+    private var lastViewportBounds: DoubleArray? = null
     private var lastWeatherFetchMs: Long = 0L
     private var lastWeatherHadGps: Boolean = false
     private var hasRestoredPersistedMapsAndMusic: Boolean = false
@@ -90,6 +94,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         refreshPermissionFlags()
         refreshInstalledApps()
         refreshOfflineMapTileCount()
+        loadCachedPoisFromDisk()
         fetchWeatherIfNeeded(force = true)
         appendLog("Núcleo ROBCO PIP-OS v3.00 inicializado.")
     }
@@ -120,6 +125,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         specialAttrs = updatedSpecial,
                         perks = updatedPerks,
                         mapStyle = if (isFirstRestore) snap.mapStyle else state.mapStyle,
+                        mapGreenFilterEnabled = if (isFirstRestore) snap.mapGreenFilterEnabled else state.mapGreenFilterEnabled,
                         mapZoom = if (isFirstRestore) snap.mapZoom else state.mapZoom,
                         mapWebZoom = if (isFirstRestore) snap.mapWebZoom else state.mapWebZoom,
                         preferWebMap = if (isFirstRestore) snap.preferWebMap else state.preferWebMap,
@@ -1112,18 +1118,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     // MAP controls (persisted in DataStore)
     fun selectMapStyle(style: MapVisualStyle) {
         haptic()
-        _uiState.update { it.copy(mapStyle = style) }
+        _uiState.update {
+            it.copy(
+                mapStyle = style,
+                mapGreenFilterEnabled = style.defaultGreenFilter,
+            )
+        }
         persistMapPrefs()
-        setStatus("MAP // Modo visual ${style.label} activado.")
+        setStatus("MAP // Capa visual ${style.label} activada.")
+    }
+
+    fun cycleMapStyle() {
+        val entries = MapVisualStyle.entries
+        val next = entries[(_uiState.value.mapStyle.ordinal + 1) % entries.size]
+        selectMapStyle(next)
+    }
+
+    fun toggleMapGreenFilter() {
+        haptic()
+        val next = !_uiState.value.mapGreenFilterEnabled
+        _uiState.update { it.copy(mapGreenFilterEnabled = next) }
+        persistMapPrefs()
+        setStatus(
+            if (next) {
+                "MAP // Filtro verde fósforo activado."
+            } else {
+                "MAP // Colores reales activados (sin filtro verde)."
+            },
+        )
     }
 
     fun toggleMapStyle() {
-        val next = if (_uiState.value.mapStyle == MapVisualStyle.FALLOUT_3) {
-            MapVisualStyle.FALLOUT_76
-        } else {
-            MapVisualStyle.FALLOUT_3
-        }
-        selectMapStyle(next)
+        cycleMapStyle()
     }
 
     fun togglePreferWebMap() {
@@ -1134,7 +1160,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun adjustWebMapZoom(delta: Int) {
         haptic()
-        _uiState.update { it.copy(mapWebZoom = (it.mapWebZoom + delta).coerceIn(3, 18)) }
+        _uiState.update { it.copy(mapWebZoom = (it.mapWebZoom + delta).coerceIn(5, 20)) }
         persistMapPrefs()
     }
 
@@ -1151,6 +1177,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 mapPanY = (it.mapPanY + dy).coerceIn(-0.6f, 0.6f),
             )
         }
+    }
+
+    fun fitVenezuelaBounds() {
+        haptic()
+        _uiState.update {
+            it.copy(
+                mapFocusLat = 6.42,
+                mapFocusLon = -66.58,
+                mapWebZoom = 6,
+                mapPanX = 0f,
+                mapPanY = 0f,
+                mapZoom = 1f,
+            )
+        }
+        persistMapPrefs()
+        setStatus("MAP // Vista completa de Venezuela (Zoom 5-20 desbloqueado).")
     }
 
     fun recenterMap() {
@@ -1172,11 +1214,129 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         setStatus("MAP // Mapa recentrado en ubicación actual.")
     }
 
+    private fun loadCachedPoisFromDisk() {
+        viewModelScope.launch {
+            val cached = OverpassPoiHelper.loadCachedPois(getApplication())
+            if (cached.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        mapPois = cached,
+                        poiStatusLabel = "${cached.size} POIs EN CACHÉ LOCAL",
+                    )
+                }
+            }
+        }
+    }
+
+    fun onMapViewportChanged(
+        south: Double,
+        west: Double,
+        north: Double,
+        east: Double,
+        zoom: Int,
+    ) {
+        lastViewportBounds = doubleArrayOf(south, west, north, east)
+        val clampedZoom = zoom.coerceIn(5, 20)
+        _uiState.update { state ->
+            val label = if (clampedZoom < 13 && !state.isFetchingPois) {
+                "ZOOM $clampedZoom · ACERCA ≥ 13 O EXPLORA ZONA (${state.mapPois.size} CACHÉ)"
+            } else {
+                state.poiStatusLabel
+            }
+            state.copy(
+                mapWebZoom = clampedZoom,
+                poiStatusLabel = label,
+            )
+        }
+        if (clampedZoom >= 13) {
+            exploreVisiblePois(forceRefresh = false)
+        }
+    }
+
+    fun exploreVisiblePois(forceRefresh: Boolean = true) {
+        if (forceRefresh) haptic()
+        val s = _uiState.value
+        val bounds = lastViewportBounds
+        val cLat = s.mapFocusLat ?: s.telemetry.latitude ?: 8.1222
+        val cLon = s.mapFocusLon ?: s.telemetry.longitude ?: -63.5497
+        val south = bounds?.get(0) ?: (cLat - 0.03)
+        val west = bounds?.get(1) ?: (cLon - 0.03)
+        val north = bounds?.get(2) ?: (cLat + 0.03)
+        val east = bounds?.get(3) ?: (cLon + 0.03)
+
+        poiJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isFetchingPois = true,
+                poiStatusLabel = "BUSCANDO POIs EN OPENSTREETMAP...",
+            )
+        }
+        poiJob = viewModelScope.launch {
+            val pois = OverpassPoiHelper.fetchPoisForBounds(
+                context = getApplication(),
+                south = south,
+                west = west,
+                north = north,
+                east = east,
+                forceRefresh = forceRefresh,
+            )
+            _uiState.update { state ->
+                state.copy(
+                    mapPois = pois,
+                    isFetchingPois = false,
+                    poiStatusLabel = if (pois.isNotEmpty()) {
+                        "${pois.size} POIs CARGADOS (CACHÉ ACTIVA)"
+                    } else {
+                        "SIN POIs EN ZONA ACTUAL"
+                    },
+                )
+            }
+            if (forceRefresh) {
+                setStatus("MAP // Exploración POI completada (${pois.size} puntos en caché).")
+            }
+        }
+    }
+
+    fun togglePoiCategory(category: PoiCategory) {
+        haptic()
+        _uiState.update { state ->
+            val next = state.selectedPoiCategories.toMutableSet().apply {
+                if (contains(category)) remove(category) else add(category)
+            }
+            state.copy(selectedPoiCategories = next)
+        }
+    }
+
+    fun selectAllPoiCategories() {
+        haptic()
+        _uiState.update { state ->
+            val all = PoiCategory.entries.toSet()
+            val next = if (state.selectedPoiCategories.size == all.size) emptySet() else all
+            state.copy(selectedPoiCategories = next)
+        }
+    }
+
+    fun navigateToPoi(lat: Double, lon: Double, name: String) {
+        haptic()
+        _uiState.update {
+            it.copy(
+                mapDestinationLat = lat,
+                mapDestinationLon = lon,
+                mapDestinationName = name,
+                routePoints = emptyList(),
+                routeDistanceKm = null,
+                routeDurationMin = null,
+            )
+        }
+        traceOsrmRoute()
+    }
+
     private fun persistMapPrefs() {
         val s = _uiState.value
         viewModelScope.launch {
             repo.saveMapPreferences(
                 style = s.mapStyle,
+                greenFilterEnabled = s.mapGreenFilterEnabled,
                 mapZoom = s.mapZoom,
                 mapWebZoom = s.mapWebZoom,
                 preferWebMap = s.preferWebMap,
@@ -1847,6 +2007,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         offlineCacheJob?.cancel()
         searchPlacesJob?.cancel()
         osrmRouteJob?.cancel()
+        poiJob?.cancel()
         motoJob?.cancel()
         radioEngine.stop()
         hardware.stopSensors()

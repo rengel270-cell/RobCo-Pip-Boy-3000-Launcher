@@ -71,10 +71,36 @@ enum class VaultMood(
     SARCASMO_SHOCK("SARCASMO / SHOCK", "SHOCK", R.drawable.vb_sarcasmo, "Lectura inesperada o estado atónito."),
 }
 
-enum class MapVisualStyle(val label: String) {
-    FALLOUT_76("FALLOUT 76"),
-    FALLOUT_3("FALLOUT 3"),
+enum class MapVisualStyle(val label: String, val defaultGreenFilter: Boolean) {
+    REAL_STREETS("REAL (CALLES)", false),
+    SATELLITE("SATELITAL", false),
+    FALLOUT_76("FALLOUT 76", true),
+    FALLOUT_3("FALLOUT 3", true),
 }
+
+enum class PoiCategory(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val colorHex: String,
+    val badgeSymbol: String,
+) {
+    SEGURIDAD("seguridad", "Seguridad y Emergencias", "EMERG.", "#FF5252", "+"),
+    COMBUSTIBLE_VIAS("combustible", "Combustible y Vías", "VÍAS/GAS", "#FFB300", "G"),
+    COMERCIOS("comercios", "Comercios y Servicios", "COMERCIO", "#38BDF8", "$"),
+    COMIDA_BEBIDA("comida", "Comida y Bebida", "COMIDA", "#F472B6", "C"),
+    ALOJAMIENTO_TURISMO("turismo", "Alojamiento y Turismo", "TURISMO", "#A78BFA", "H"),
+    GEOGRAFIA_OTROS("geografia", "Geografía, Sectores y Otros", "GEOGRAF.", "#34D399", "G"),
+}
+
+data class MapPoi(
+    val id: String,
+    val name: String,
+    val category: PoiCategory,
+    val subtype: String,
+    val lat: Double,
+    val lon: Double,
+)
 
 data class SpecialAttr(
     val code: String,
@@ -273,6 +299,7 @@ data class PipUiState(
     val notes: List<HoloNote> = defaultNotes(),
     val logs: List<LogEntry> = emptyList(),
     val mapStyle: MapVisualStyle = MapVisualStyle.FALLOUT_3,
+    val mapGreenFilterEnabled: Boolean = true,
     val mapZoom: Float = 1.0f,
     val mapWebZoom: Int = 14,
     val preferWebMap: Boolean = true,
@@ -290,6 +317,10 @@ data class PipUiState(
     val routePoints: List<RoutePoint> = emptyList(),
     val routeDistanceKm: Float? = null,
     val routeDurationMin: Int? = null,
+    val mapPois: List<MapPoi> = emptyList(),
+    val selectedPoiCategories: Set<PoiCategory> = PoiCategory.entries.toSet(),
+    val isFetchingPois: Boolean = false,
+    val poiStatusLabel: String = "ACERCA ZOOM ≥ 13 O EXPLORA ZONA",
     val isCachingOfflineMap: Boolean = false,
     val offlineMapCacheLabel: String = "",
     val offlineMapCacheDone: Int = 0,
