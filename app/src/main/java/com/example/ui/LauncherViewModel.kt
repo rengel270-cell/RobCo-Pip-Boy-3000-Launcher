@@ -26,6 +26,7 @@ import com.example.data.MapSubTab
 import com.example.data.MapVisualStyle
 import com.example.data.MapWaypoint
 import com.example.data.MusicFolder
+import com.example.data.MusicSortOrder
 import com.example.data.PipPreferencesRepository
 import com.example.data.PipSettings
 import com.example.data.PipUiState
@@ -122,11 +123,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var lastBatteryPctSeen: Int = 100
     private var lastAutoOptimizeMs: Long = 0L
     private var autoCrossfadeTriggeredForTrackId: String? = null
+    private var musicScanJob: Job? = null
+    private var lastSeekHoldUntilMs: Long = 0L
 
     init {
         observePersistedState()
         observeNotificationBridge()
         observeRadioMixStatus()
+        loadCachedMusicLibrary()
         startClockAndTelemetryLoop()
         updateSensorRegistration()
         refreshPermissionFlags()
@@ -175,16 +179,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         mapFloatZoom = if (isFirstRestore) snap.mapWebZoom.toFloat().coerceIn(5f, 19f) else state.mapFloatZoom,
                         preferWebMap = if (isFirstRestore) snap.preferWebMap else state.preferWebMap,
                         selectedMusicFolders = if (isFirstRestore) snap.selectedMusicFolders else state.selectedMusicFolders,
+                        hiddenMusicFolders = if (isFirstRestore) snap.hiddenMusicFolders else state.hiddenMusicFolders,
                         savedSafFolderUris = if (isFirstRestore) snap.savedSafFolderUris else state.savedSafFolderUris,
+                        musicSortOrder = if (isFirstRestore) snap.musicSortOrder else state.musicSortOrder,
                     )
                 }
                 if (pedometerChanged || initialDisablePedometer) {
                     updateSensorRegistration()
                 }
-                if (isFirstRestore && snap.savedSafFolderUris.isNotEmpty()) {
+                if (isFirstRestore && snap.savedSafFolderUris.isNotEmpty() && !repo.hasMusicLibraryCacheSync()) {
                     restoreSavedSafFolders(snap.savedSafFolderUris)
                 }
                 refreshInstalledApps()
+            }
+        }
+    }
+
+    private fun loadCachedMusicLibrary() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = repo.readMusicLibraryCacheSync()
+            if (cached.isEmpty()) return@launch
+            withContext(Dispatchers.Main) {
+                _uiState.update { state ->
+                    val merged = (state.localTracks + cached).distinctBy { it.uriString }
+                    state.copy(
+                        localTracks = merged,
+                        musicFolders = buildMusicFolders(merged),
+                    )
+                }
             }
         }
     }
@@ -200,12 +222,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
             if (loaded.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
+                    var snapshotToSave: List<LocalAudioTrack> = emptyList()
                     _uiState.update { state ->
                         val merged = (loaded + state.localTracks).distinctBy { it.uriString }
+                        snapshotToSave = merged
                         state.copy(
                             localTracks = merged,
                             musicFolders = buildMusicFolders(merged),
                         )
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        repo.saveMusicLibraryCacheSync(snapshotToSave)
                     }
                 }
             }
@@ -621,7 +648,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (imgGranted && (!prevImgGranted || _uiState.value.devicePhotos.isEmpty())) {
             refreshDeviceGalleryPhotos()
         }
-        if (audGranted && (!prevAudGranted || _uiState.value.localTracks.isEmpty())) {
+        if (audGranted && !prevAudGranted && !repo.hasMusicLibraryCacheSync() && _uiState.value.localTracks.isEmpty()) {
             scanDeviceMusic()
         }
         updateLocationRegistration()
@@ -715,7 +742,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         _uiState.update { it.copy(activeTab = tab).withSyncedAutoMood() }
         updateSensorRegistration()
-        setStatus("SYS // Módulo ${tab.title} activo.")
+        if (tab == MainTab.RADIO) {
+            val state = _uiState.value
+            val activeTrack = state.localTracks.firstOrNull { it.id == state.activeLocalTrackId }
+            val visibleCount = getActiveMusicQueue(state).size
+            when {
+                state.isLocalAudioMode && state.isRadioPlaying && activeTrack != null ->
+                    setStatus("RADIO // Sonando: ${activeTrack.title}")
+                state.localTracks.isNotEmpty() ->
+                    setStatus("RADIO // Biblioteca lista: $visibleCount pista(s) visibles (${state.localTracks.size} totales).")
+                else ->
+                    setStatus("SYS // Módulo ${tab.title} activo.")
+            }
+        } else {
+            setStatus("SYS // Módulo ${tab.title} activo.")
+        }
     }
 
     fun selectStatSubTab(sub: StatSubTab) {
@@ -2133,33 +2174,105 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun getActiveMusicQueue(state: PipUiState): List<LocalAudioTrack> {
-        return if (state.selectedMusicFolders.isEmpty()) {
-            state.localTracks
-        } else {
-            state.localTracks.filter { it.folderPath in state.selectedMusicFolders }
+        val visibleByFolder = state.localTracks.filter { track ->
+            track.folderPath !in state.hiddenMusicFolders &&
+                (state.selectedMusicFolders.isEmpty() || track.folderPath in state.selectedMusicFolders)
+        }
+        return when (state.musicSortOrder) {
+            MusicSortOrder.NEWEST -> visibleByFolder.sortedWith(
+                compareByDescending<LocalAudioTrack> { it.dateModifiedMs }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            MusicSortOrder.OLDEST -> visibleByFolder.sortedWith(
+                compareBy<LocalAudioTrack> { it.dateModifiedMs }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            MusicSortOrder.TITLE_AZ -> visibleByFolder.sortedBy {
+                it.title.lowercase(Locale.ROOT)
+            }
         }
     }
 
     fun scanDeviceMusic() {
-        viewModelScope.launch(Dispatchers.IO) {
+        musicScanJob?.cancel()
+        musicScanJob = viewModelScope.launch(Dispatchers.IO) {
             val granted = hardware.hasMediaAudioPermission()
-            val scanned = if (granted) hardware.queryDeviceAudioTracks() else emptyList()
+            val safUris = _uiState.value.savedSafFolderUris.toList()
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        hasMediaAudioPermission = granted,
+                        isScanningMusic = true,
+                        musicScanProgressCount = 0,
+                        musicScanStatusLabel = "ESCANEANDO SECTOR... 0 PISTAS ENCONTRADAS",
+                    )
+                }
+            }
+
+            var lastUiProgressMs = 0L
+            val deviceTracks = if (granted) {
+                hardware.queryDeviceAudioTracks { count ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastUiProgressMs >= 160L) {
+                        lastUiProgressMs = now
+                        _uiState.update {
+                            it.copy(
+                                musicScanProgressCount = count,
+                                musicScanStatusLabel = "ESCANEANDO SECTOR... $count PISTAS ENCONTRADAS",
+                            )
+                        }
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            val safTracks = mutableListOf<LocalAudioTrack>()
+            safUris.forEach { rawUri ->
+                runCatching {
+                    val (_, found) = hardware.querySafAudioFolder(Uri.parse(rawUri)) { subCount ->
+                        val total = deviceTracks.size + safTracks.size + subCount
+                        _uiState.update {
+                            it.copy(
+                                musicScanProgressCount = total,
+                                musicScanStatusLabel = "ESCANEANDO CARPETAS SAF... $total PISTAS ENCONTRADAS",
+                            )
+                        }
+                    }
+                    safTracks += found
+                }
+            }
+
+            var finalTracksToCache: List<LocalAudioTrack> = emptyList()
             withContext(Dispatchers.Main) {
                 _uiState.update { state ->
-                    val existingCustom = state.localTracks.filterNot { it.id.startsWith("ms_aud_") }
-                    val merged = (existingCustom + scanned).distinctBy { it.uriString }
+                    val customPicked = state.localTracks.filter { it.id.startsWith("trk_") }
+                    val merged = (safTracks + deviceTracks + customPicked).distinctBy { it.uriString }
                     val folders = buildMusicFolders(merged)
+                    finalTracksToCache = merged
                     state.copy(
                         hasMediaAudioPermission = granted,
                         localTracks = merged,
                         musicFolders = folders,
+                        isScanningMusic = false,
+                        musicScanProgressCount = merged.size,
+                        musicScanStatusLabel = "",
                     )
                 }
-                if (granted) {
-                    val total = _uiState.value.localTracks.size
-                    val folderCount = _uiState.value.musicFolders.size
-                    setStatus("RADIO // Música indexada: $total pista(s) en $folderCount carpeta(s).")
+                val stateNow = _uiState.value
+                val total = stateNow.localTracks.size
+                val folderCount = stateNow.musicFolders.size
+                val playingTrack = stateNow.localTracks.firstOrNull { it.id == stateNow.activeLocalTrackId }
+                if (stateNow.isLocalAudioMode && stateNow.isRadioPlaying && playingTrack != null) {
+                    setStatus("RADIO // Sonando: ${playingTrack.title} · $total pistas indexadas.")
+                } else if (total > 0) {
+                    setStatus("RADIO // Escaneo completo: $total pista(s) en $folderCount carpeta(s).")
+                } else if (granted) {
+                    setStatus("RADIO // No se encontraron archivos de audio compatibles.")
                 }
+            }
+            if (finalTracksToCache.isNotEmpty()) {
+                repo.saveMusicLibraryCacheSync(finalTracksToCache)
             }
         }
     }
@@ -2167,29 +2280,65 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun addSafAudioFolder(treeUri: Uri) {
         haptic()
         viewModelScope.launch(Dispatchers.IO) {
-            val (folderPath, folderTracks) = hardware.querySafAudioFolder(treeUri)
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        isScanningMusic = true,
+                        musicScanProgressCount = 0,
+                        musicScanStatusLabel = "INDEXANDO CARPETA... 0 PISTAS ENCONTRADAS",
+                    )
+                }
+            }
+            val (folderPath, folderTracks) = hardware.querySafAudioFolder(treeUri) { count ->
+                _uiState.update {
+                    it.copy(
+                        musicScanProgressCount = count,
+                        musicScanStatusLabel = "INDEXANDO CARPETA... $count PISTAS ENCONTRADAS",
+                    )
+                }
+            }
+            var mergedToCache: List<LocalAudioTrack> = emptyList()
             withContext(Dispatchers.Main) {
                 if (folderTracks.isEmpty()) {
-                    setStatus("RADIO // No se encontraron pistas MP3/WAV/OGG/M4A/FLAC en esa carpeta.")
+                    _uiState.update { it.copy(isScanningMusic = false, musicScanStatusLabel = "") }
+                    val existingState = _uiState.value
+                    val playingTrack = existingState.localTracks.firstOrNull { it.id == existingState.activeLocalTrackId }
+                    when {
+                        existingState.isLocalAudioMode && existingState.isRadioPlaying && playingTrack != null ->
+                            setStatus("RADIO // Carpeta sin audios nuevos. Sonando: ${playingTrack.title}")
+                        existingState.localTracks.isNotEmpty() ->
+                            setStatus("RADIO // Carpeta vacía. Biblioteca activa: ${existingState.localTracks.size} pistas.")
+                        else ->
+                            setStatus("RADIO // Esa carpeta no contiene audios (.mp3/.m4a/.wav/.ogg/.flac/.aac/.opus).")
+                    }
                     return@withContext
                 }
                 var trackToAutoPlay: LocalAudioTrack? = null
+                val discoveredPaths = folderTracks.map { it.folderPath }.toSet()
                 _uiState.update { state ->
                     val merged = (folderTracks + state.localTracks).distinctBy { it.uriString }
                     val folders = buildMusicFolders(merged)
+                    mergedToCache = merged
                     if (!state.isRadioPlaying) {
                         trackToAutoPlay = folderTracks.firstOrNull()
                     }
                     state.copy(
                         localTracks = merged,
                         musicFolders = folders,
-                        selectedMusicFolders = state.selectedMusicFolders + folderPath,
+                        hiddenMusicFolders = state.hiddenMusicFolders - discoveredPaths,
+                        selectedMusicFolders = state.selectedMusicFolders + discoveredPaths + folderPath,
                         savedSafFolderUris = state.savedSafFolderUris + treeUri.toString(),
+                        isScanningMusic = false,
+                        musicScanProgressCount = merged.size,
+                        musicScanStatusLabel = "",
                     )
                 }
                 persistMusicPrefs()
-                setStatus("RADIO // Carpeta SAF guardada (${folderTracks.size} pistas).")
+                setStatus("RADIO // Carpeta agregada (${folderTracks.size} pistas indexadas).")
                 trackToAutoPlay?.let { playLocalTrack(it) }
+            }
+            if (mergedToCache.isNotEmpty()) {
+                repo.saveMusicLibraryCacheSync(mergedToCache)
             }
         }
     }
@@ -2211,7 +2360,69 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         haptic()
         _uiState.update { it.copy(selectedMusicFolders = emptySet()) }
         persistMusicPrefs()
-        setStatus("RADIO // Cola activa: todas las carpetas (${_uiState.value.localTracks.size} pistas).")
+        val visibleCount = getActiveMusicQueue(_uiState.value).size
+        setStatus("RADIO // Cola activa: $visibleCount pistas visibles.")
+    }
+
+    fun openFolderManager() {
+        haptic()
+        _uiState.update { it.copy(isFolderManagerOpen = true) }
+    }
+
+    fun closeFolderManager() {
+        _uiState.update { it.copy(isFolderManagerOpen = false) }
+    }
+
+    fun toggleHiddenMusicFolder(folderPath: String) {
+        haptic()
+        _uiState.update { state ->
+            val isCurrentlyHidden = folderPath in state.hiddenMusicFolders
+            val nextHidden = if (isCurrentlyHidden) {
+                state.hiddenMusicFolders - folderPath
+            } else {
+                state.hiddenMusicFolders + folderPath
+            }
+            val nextSelected = if (isCurrentlyHidden) {
+                state.selectedMusicFolders
+            } else {
+                state.selectedMusicFolders - folderPath
+            }
+            state.copy(
+                hiddenMusicFolders = nextHidden,
+                selectedMusicFolders = nextSelected,
+            )
+        }
+        persistMusicPrefs()
+    }
+
+    fun showAllMusicFolders() {
+        haptic()
+        _uiState.update { it.copy(hiddenMusicFolders = emptySet()) }
+        persistMusicPrefs()
+        setStatus("RADIO // Todas las carpetas visibles (${_uiState.value.localTracks.size} pistas).")
+    }
+
+    fun hideAllMusicFolders() {
+        haptic()
+        _uiState.update { state ->
+            state.copy(
+                hiddenMusicFolders = state.musicFolders.map { it.path }.toSet(),
+                selectedMusicFolders = emptySet(),
+            )
+        }
+        persistMusicPrefs()
+        setStatus("RADIO // Carpetas ocultas. Selecciona las que deseas mostrar.")
+    }
+
+    fun setMusicSortOrder(order: MusicSortOrder) {
+        haptic()
+        _uiState.update { it.copy(musicSortOrder = order) }
+        persistMusicPrefs()
+        setStatus("RADIO // Orden cambiado a: ${order.label}.")
+    }
+
+    fun updateMusicSearchQuery(query: String) {
+        _uiState.update { it.copy(musicSearchQuery = query) }
     }
 
     private fun persistMusicPrefs() {
@@ -2219,7 +2430,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repo.saveMusicPreferences(
                 selectedFolders = s.selectedMusicFolders,
+                hiddenFolders = s.hiddenMusicFolders,
                 safFolderUris = s.savedSafFolderUris,
+                sortOrder = s.musicSortOrder,
             )
         }
     }
@@ -2248,14 +2461,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         haptic()
         val tracks = uris.map { hardware.queryLocalAudioTrack(it) }
         val first = tracks.first()
+        var mergedToCache: List<LocalAudioTrack> = emptyList()
         _uiState.update { state ->
             val merged = (tracks + state.localTracks).distinctBy { it.uriString }
+            mergedToCache = merged
             state.copy(
                 localTracks = merged,
                 musicFolders = buildMusicFolders(merged),
                 activeLocalTrackId = first.id,
                 isLocalAudioMode = true,
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.saveMusicLibraryCacheSync(mergedToCache)
         }
         playLocalTrack(first)
     }
@@ -2268,11 +2486,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val engineDur = radioEngine.getDurationMs()
                 var nextTrackToPreload: LocalAudioTrack? = null
                 var nextTrackToCrossfade: LocalAudioTrack? = null
+                val holdSeekPos = System.currentTimeMillis() < lastSeekHoldUntilMs
 
                 _uiState.update { state ->
                     if (!state.isLocalAudioMode || !state.isRadioPlaying) return@update state
                     val dur = if (engineDur > 0L) engineDur else state.audioDurationMs
-                    if (dur > 1800L && !state.isCrossfading && radioEngine.isDeckPlaying()) {
+                    if (dur > 1800L && !state.isCrossfading && radioEngine.isDeckPlaying() && !holdSeekPos) {
                         val requestedFadeMs = (state.settings.crossfadeDurationSec * 1000f)
                             .roundToInt()
                             .toLong()
@@ -2301,7 +2520,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                     state.copy(
-                        audioPositionMs = pos,
+                        audioPositionMs = if (holdSeekPos) state.audioPositionMs else pos,
                         audioDurationMs = dur,
                     )
                 }
@@ -2430,7 +2649,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (state.audioDurationMs - clamped > fadeMs + 1200L) {
             autoCrossfadeTriggeredForTrackId = null
         }
-        radioEngine.seekTo(clamped)
+        lastSeekHoldUntilMs = System.currentTimeMillis() + 300L
+        radioEngine.seekToSmooth(clamped)
         _uiState.update { it.copy(audioPositionMs = clamped) }
     }
 
@@ -2746,6 +2966,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         audioProgressJob?.cancel()
+        musicScanJob?.cancel()
         weatherJob?.cancel()
         ppgJob?.cancel()
         stopwatchJob?.cancel()

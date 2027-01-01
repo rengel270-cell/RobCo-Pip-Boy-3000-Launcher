@@ -24,6 +24,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -39,6 +40,7 @@ import com.example.data.GalleryItem
 import com.example.data.LauncherAppInfo
 import com.example.data.LocalAudioTrack
 import com.example.data.LocalFileEntry
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -295,6 +297,7 @@ class DeviceHardwareController(private val context: Context) {
             extension = ext,
             sizeLabel = entry.sizeLabel,
             uriString = uri.toString(),
+            dateModifiedMs = System.currentTimeMillis(),
         )
     }
 
@@ -386,10 +389,12 @@ class DeviceHardwareController(private val context: Context) {
         return result
     }
 
-    fun queryDeviceAudioTracks(limit: Int = 250): List<LocalAudioTrack> {
+    private val allowedAudioExts = setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus")
+
+    fun queryDeviceAudioTracks(onProgress: (Int) -> Unit = {}): List<LocalAudioTrack> {
         if (!hasMediaAudioPermission()) return emptyList()
-        val allowedExts = setOf("mp3", "wav", "ogg", "m4a", "flac")
         val result = mutableListOf<LocalAudioTrack>()
+        val seenKeys = HashSet<String>()
         val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
@@ -397,6 +402,9 @@ class DeviceHardwareController(private val context: Context) {
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.DATE_ADDED,
         ).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -407,12 +415,12 @@ class DeviceHardwareController(private val context: Context) {
             }
         }.toTypedArray()
 
-        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC, ${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
         runCatching {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} > 5000",
+                null,
                 null,
                 sortOrder,
             )?.use { cursor ->
@@ -422,6 +430,9 @@ class DeviceHardwareController(private val context: Context) {
                 val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
                 val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
                 val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val modCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                val addCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else {
@@ -439,18 +450,21 @@ class DeviceHardwareController(private val context: Context) {
                     -1
                 }
 
-                while (cursor.moveToNext() && result.size < limit) {
+                while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
                     val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    if (ext.isNotEmpty() && ext !in allowedExts) continue
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty().lowercase(Locale.ROOT) else ""
+                    if (ext !in allowedAudioExts && !mime.startsWith("audio/")) continue
+
+                    val sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    if (sizeBytes in 1L..2048L) continue // skip tiny corrupt stubs (< 2 KB)
 
                     val rawTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
                     val cleanTitle = rawTitle.ifBlank { displayName.substringBeforeLast('.') }.ifBlank { "PISTA_$id" }
                     val artist = (if (artistCol >= 0) cursor.getString(artistCol) else null)
                         ?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "DESCONOCIDO"
                     val durMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
-                    val sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
 
                     val relPath = if (relPathCol >= 0) cursor.getString(relPathCol).orEmpty().trim('/') else ""
                     val bucket = if (bucketCol >= 0) cursor.getString(bucketCol).orEmpty() else ""
@@ -461,17 +475,28 @@ class DeviceHardwareController(private val context: Context) {
                     }
                     val folderPath = when {
                         relPath.isNotBlank() -> relPath
-                        legacyParent.isNotBlank() -> legacyParent.substringAfterLast('/', legacyParent)
+                        legacyParent.isNotBlank() -> legacyParent
                         bucket.isNotBlank() -> bucket
                         else -> "RAÍZ"
                     }
                     val folderName = bucket.ifBlank {
                         folderPath.substringAfterLast('/').ifBlank { "MÚSICA" }
                     }
+                    val modSec = if (modCol >= 0) cursor.getLong(modCol).coerceAtLeast(0L) else 0L
+                    val addSec = if (addCol >= 0) cursor.getLong(addCol).coerceAtLeast(0L) else 0L
+                    val dateMs = when {
+                        modSec > 0L -> modSec * 1000L
+                        addSec > 0L -> addSec * 1000L
+                        else -> 0L
+                    }
+
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id,
                     )
+                    if (displayName.isNotBlank()) {
+                        seenKeys.add("${folderPath.lowercase(Locale.ROOT)}/${displayName.lowercase(Locale.ROOT)}")
+                    }
 
                     result += LocalAudioTrack(
                         id = "ms_aud_$id",
@@ -483,68 +508,154 @@ class DeviceHardwareController(private val context: Context) {
                         extension = ext.ifBlank { "MP3" }.uppercase(Locale.ROOT),
                         sizeLabel = formatSize(sizeBytes),
                         uriString = contentUri.toString(),
+                        dateModifiedMs = dateMs,
                     )
+                    if (result.size % 30 == 0) {
+                        onProgress(result.size)
+                    }
                 }
             }
         }
+
+        // Also perform recursive File fallback in readable public storage directories for unindexed tracks
+        @Suppress("DEPRECATION")
+        val fallbackRoots = listOfNotNull(
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC) }.getOrNull(),
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull(),
+        ).distinctBy { it.absolutePath }
+
+        fallbackRoots.forEach { root ->
+            scanFileDirectoryRecursively(root, seenKeys, result, onProgress)
+        }
+        onProgress(result.size)
         return result
     }
 
-    fun querySafAudioFolder(treeUri: Uri): Pair<String, List<LocalAudioTrack>> {
+    private fun scanFileDirectoryRecursively(
+        rootDir: File,
+        seenKeys: MutableSet<String>,
+        out: MutableList<LocalAudioTrack>,
+        onProgress: (Int) -> Unit,
+    ) {
+        if (!rootDir.exists() || !rootDir.isDirectory || !rootDir.canRead()) return
+        val stack = ArrayDeque<File>()
+        stack.addLast(rootDir)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                if (child.name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    if (child.canRead()) stack.addLast(child)
+                } else if (child.isFile && child.canRead()) {
+                    val ext = child.extension.lowercase(Locale.ROOT)
+                    if (ext !in allowedAudioExts) continue
+                    val sizeBytes = child.length().coerceAtLeast(0L)
+                    if (sizeBytes in 1L..2048L) continue
+                    val folderName = dir.name.ifBlank { "MÚSICA" }
+                    val folderPath = dir.absolutePath
+                    val dedupRel = "${folderName.lowercase(Locale.ROOT)}/${child.name.lowercase(Locale.ROOT)}"
+                    if (seenKeys.any { it.endsWith("/$dedupRel") || it == dedupRel }) continue
+                    val fileUri = Uri.fromFile(child).toString()
+                    if (!seenKeys.add(fileUri)) continue
+                    out += LocalAudioTrack(
+                        id = "file_aud_${fileUri.hashCode()}",
+                        title = child.nameWithoutExtension.ifBlank { child.name },
+                        artist = "ARCHIVO LOCAL",
+                        folderName = folderName.uppercase(Locale.ROOT),
+                        folderPath = folderPath,
+                        durationMs = 0L,
+                        extension = ext.uppercase(Locale.ROOT),
+                        sizeLabel = formatSize(sizeBytes),
+                        uriString = fileUri,
+                        dateModifiedMs = child.lastModified().coerceAtLeast(0L),
+                    )
+                    if (out.size % 30 == 0) {
+                        onProgress(out.size)
+                    }
+                }
+            }
+        }
+    }
+
+    fun querySafAudioFolder(
+        treeUri: Uri,
+        onProgress: (Int) -> Unit = {},
+    ): Pair<String, List<LocalAudioTrack>> {
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
         }
-        val allowedExts = setOf("mp3", "wav", "ogg", "m4a", "flac")
         val tracks = mutableListOf<LocalAudioTrack>()
-        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val folderDisplayName = treeDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "CARPETA SAF" }
-        val folderKey = "SAF/$folderDisplayName"
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootDisplayName = rootDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "CARPETA SAF" }
+        val rootFolderKey = "SAF/$rootDisplayName"
 
-        runCatching {
-            context.contentResolver.query(
-                childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE,
-                ),
-                null,
-                null,
-                null,
-            )?.use { c ->
-                val idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                while (c.moveToNext()) {
-                    val docId = if (idCol >= 0) c.getString(idCol).orEmpty() else continue
-                    val name = if (nameCol >= 0) c.getString(nameCol).orEmpty() else continue
-                    val mime = if (mimeCol >= 0) c.getString(mimeCol).orEmpty() else ""
-                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                    if (ext !in allowedExts && !mime.startsWith("audio/")) continue
-                    val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    tracks += LocalAudioTrack(
-                        id = "saf_${docUri.toString().hashCode()}",
-                        title = name.substringBeforeLast('.').ifBlank { name },
-                        artist = "CARPETA SAF",
-                        folderName = folderDisplayName.uppercase(Locale.ROOT),
-                        folderPath = folderKey,
-                        durationMs = 0L,
-                        extension = ext.ifBlank { "AUDIO" }.uppercase(Locale.ROOT),
-                        sizeLabel = formatSize(sizeBytes),
-                        uriString = docUri.toString(),
-                    )
+        val queue = ArrayDeque<Triple<String, String, String>>() // docId, folderPath, folderDisplayName
+        queue.addLast(Triple(rootDocId, rootFolderKey, rootDisplayName))
+        val visitedDocs = HashSet<String>()
+
+        while (queue.isNotEmpty()) {
+            val (currentDocId, currentFolderPath, currentFolderDisplay) = queue.removeFirst()
+            if (!visitedDocs.add(currentDocId)) continue
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, currentDocId)
+            runCatching {
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    val idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                    while (c.moveToNext()) {
+                        val docId = if (idCol >= 0) c.getString(idCol).orEmpty() else continue
+                        val name = if (nameCol >= 0) c.getString(nameCol).orEmpty() else continue
+                        if (name.startsWith(".")) continue
+                        val mime = if (mimeCol >= 0) c.getString(mimeCol).orEmpty().lowercase(Locale.ROOT) else ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR.lowercase(Locale.ROOT)) {
+                            queue.addLast(Triple(docId, "$currentFolderPath/$name", name))
+                            continue
+                        }
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        if (ext !in allowedAudioExts && !mime.startsWith("audio/")) continue
+                        val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                        val modMs = if (modCol >= 0) c.getLong(modCol).coerceAtLeast(0L) else 0L
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        tracks += LocalAudioTrack(
+                            id = "saf_${docUri.toString().hashCode()}",
+                            title = name.substringBeforeLast('.').ifBlank { name },
+                            artist = "CARPETA SAF",
+                            folderName = currentFolderDisplay.uppercase(Locale.ROOT),
+                            folderPath = currentFolderPath,
+                            durationMs = 0L,
+                            extension = ext.ifBlank { "AUDIO" }.uppercase(Locale.ROOT),
+                            sizeLabel = formatSize(sizeBytes),
+                            uriString = docUri.toString(),
+                            dateModifiedMs = modMs,
+                        )
+                        if (tracks.size % 25 == 0) {
+                            onProgress(tracks.size)
+                        }
+                    }
                 }
             }
         }
-        return folderKey to tracks.sortedBy { it.title.lowercase(Locale.ROOT) }
+        onProgress(tracks.size)
+        return rootFolderKey to tracks
     }
 
     fun openSystemGalleryApp(): Boolean {

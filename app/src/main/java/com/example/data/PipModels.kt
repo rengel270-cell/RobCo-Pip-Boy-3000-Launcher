@@ -158,7 +158,14 @@ data class LocalAudioTrack(
     val extension: String = "AUDIO",
     val sizeLabel: String,
     val uriString: String,
+    val dateModifiedMs: Long = 0L,
 )
+
+enum class MusicSortOrder(val label: String) {
+    NEWEST("MÁS NUEVAS"),
+    OLDEST("MÁS VIEJAS"),
+    TITLE_AZ("A–Z"),
+}
 
 data class MusicFolder(
     val path: String,
@@ -403,7 +410,14 @@ data class PipUiState(
     val localTracks: List<LocalAudioTrack> = emptyList(),
     val musicFolders: List<MusicFolder> = emptyList(),
     val selectedMusicFolders: Set<String> = emptySet(),
+    val hiddenMusicFolders: Set<String> = emptySet(),
     val savedSafFolderUris: Set<String> = emptySet(),
+    val musicSortOrder: MusicSortOrder = MusicSortOrder.NEWEST,
+    val musicSearchQuery: String = "",
+    val isFolderManagerOpen: Boolean = false,
+    val isScanningMusic: Boolean = false,
+    val musicScanProgressCount: Int = 0,
+    val musicScanStatusLabel: String = "",
     val activeLocalTrackId: String? = null,
     val isLocalAudioMode: Boolean = false,
     val isRadioPlaying: Boolean = false,

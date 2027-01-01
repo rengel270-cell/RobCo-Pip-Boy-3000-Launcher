@@ -237,6 +237,7 @@ fun PipBoyLauncherApp(
     BackHandler(enabled = true) {
         when {
             state.isPpgScannerOpen -> viewModel.cancelPpgMeasurement(closeModal = true)
+            state.isFolderManagerOpen -> viewModel.closeFolderManager()
             state.isMotoModeActive -> viewModel.closeMotoMode()
             state.isNotificationCenterOpen -> viewModel.closeNotificationCenter()
             state.selectedGalleryItem != null -> viewModel.closeGalleryModal()
@@ -432,6 +433,13 @@ fun PipBoyLauncherApp(
                             onAddLocalTracks = viewModel::addLocalAudioTracks,
                             onToggleFolder = viewModel::toggleMusicFolder,
                             onSelectAllFolders = viewModel::selectAllMusicFolders,
+                            onOpenFolderManager = viewModel::openFolderManager,
+                            onCloseFolderManager = viewModel::closeFolderManager,
+                            onToggleHiddenFolder = viewModel::toggleHiddenMusicFolder,
+                            onShowAllFolders = viewModel::showAllMusicFolders,
+                            onHideAllFolders = viewModel::hideAllMusicFolders,
+                            onSelectSortOrder = viewModel::setMusicSortOrder,
+                            onSearchQueryChange = viewModel::updateMusicSearchQuery,
                             onPlayLocalTrack = { track -> viewModel.playLocalTrack(track) },
                             onPreviousTrack = viewModel::playPreviousTrack,
                             onNextTrack = { viewModel.playNextTrack(autoAdvance = false) },

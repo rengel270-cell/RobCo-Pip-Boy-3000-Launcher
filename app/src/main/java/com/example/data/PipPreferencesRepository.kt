@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.PhosphorPreset
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -29,7 +30,9 @@ data class PersistedSnapshot(
     val mapWebZoom: Int,
     val preferWebMap: Boolean,
     val selectedMusicFolders: Set<String>,
+    val hiddenMusicFolders: Set<String>,
     val savedSafFolderUris: Set<String>,
+    val musicSortOrder: MusicSortOrder,
     val quests: List<QuestItem>,
     val notes: List<HoloNote>,
     val waypoints: List<MapWaypoint>,
@@ -120,6 +123,7 @@ class PipPreferencesRepository(private val context: Context) {
         const val KEY_LAST_PPG_BPM = "last_ppg_bpm"
         const val KEY_LAST_PPG_SPO2 = "last_ppg_spo2"
         const val KEY_LAST_PPG_TIME = "last_ppg_time"
+        const val MUSIC_CACHE_FILENAME = "pip_music_library_cache.json"
     }
 
     private object Keys {
@@ -147,7 +151,9 @@ class PipPreferencesRepository(private val context: Context) {
         val MAP_WEB_ZOOM = intPreferencesKey("map_web_zoom")
         val PREFER_WEB_MAP = booleanPreferencesKey("prefer_web_map")
         val SELECTED_MUSIC_FOLDERS = stringSetPreferencesKey("selected_music_folders")
+        val HIDDEN_MUSIC_FOLDERS = stringSetPreferencesKey("hidden_music_folders")
         val SAVED_SAF_FOLDER_URIS = stringSetPreferencesKey("saved_saf_folder_uris")
+        val MUSIC_SORT_ORDER = stringPreferencesKey("music_sort_order")
         val QUESTS_JSON = stringPreferencesKey("quests_json")
         val NOTES_JSON = stringPreferencesKey("notes_json")
         val WAYPOINTS_JSON = stringPreferencesKey("waypoints_json")
@@ -193,6 +199,10 @@ class PipPreferencesRepository(private val context: Context) {
         val mapGreenFilter = prefs[Keys.MAP_GREEN_FILTER] ?: resolvedMapStyle.defaultGreenFilter
         val gmapsGreenFilter = prefs[Keys.GMAPS_GREEN_FILTER] ?: false
 
+        val sortOrderName = prefs[Keys.MUSIC_SORT_ORDER] ?: MusicSortOrder.NEWEST.name
+        val resolvedSortOrder = runCatching { MusicSortOrder.valueOf(sortOrderName) }
+            .getOrDefault(MusicSortOrder.NEWEST)
+
         PersistedSnapshot(
             settings = settings,
             pinnedPackages = prefs[Keys.PINNED_PACKAGES] ?: emptySet(),
@@ -204,7 +214,9 @@ class PipPreferencesRepository(private val context: Context) {
             mapWebZoom = (prefs[Keys.MAP_WEB_ZOOM] ?: 14).coerceIn(5, 20),
             preferWebMap = prefs[Keys.PREFER_WEB_MAP] ?: true,
             selectedMusicFolders = prefs[Keys.SELECTED_MUSIC_FOLDERS] ?: emptySet(),
+            hiddenMusicFolders = prefs[Keys.HIDDEN_MUSIC_FOLDERS] ?: emptySet(),
             savedSafFolderUris = prefs[Keys.SAVED_SAF_FOLDER_URIS] ?: emptySet(),
+            musicSortOrder = resolvedSortOrder,
             quests = decodeQuests(prefs[Keys.QUESTS_JSON]),
             notes = decodeNotes(prefs[Keys.NOTES_JSON]),
             waypoints = decodeWaypoints(prefs[Keys.WAYPOINTS_JSON]),
@@ -264,12 +276,71 @@ class PipPreferencesRepository(private val context: Context) {
 
     suspend fun saveMusicPreferences(
         selectedFolders: Set<String>,
+        hiddenFolders: Set<String>,
         safFolderUris: Set<String>,
+        sortOrder: MusicSortOrder,
     ) {
         context.pipDataStore.edit { prefs ->
             prefs[Keys.SELECTED_MUSIC_FOLDERS] = selectedFolders
+            prefs[Keys.HIDDEN_MUSIC_FOLDERS] = hiddenFolders
             prefs[Keys.SAVED_SAF_FOLDER_URIS] = safFolderUris
+            prefs[Keys.MUSIC_SORT_ORDER] = sortOrder.name
         }
+    }
+
+    fun saveMusicLibraryCacheSync(tracks: List<LocalAudioTrack>) {
+        runCatching {
+            val arr = JSONArray()
+            tracks.forEach { t ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", t.id)
+                        put("title", t.title)
+                        put("artist", t.artist)
+                        put("folderName", t.folderName)
+                        put("folderPath", t.folderPath)
+                        put("durationMs", t.durationMs)
+                        put("extension", t.extension)
+                        put("sizeLabel", t.sizeLabel)
+                        put("uriString", t.uriString)
+                        put("dateModifiedMs", t.dateModifiedMs)
+                    },
+                )
+            }
+            File(context.filesDir, MUSIC_CACHE_FILENAME).writeText(arr.toString())
+        }
+    }
+
+    fun hasMusicLibraryCacheSync(): Boolean =
+        File(context.filesDir, MUSIC_CACHE_FILENAME).exists()
+
+    fun readMusicLibraryCacheSync(): List<LocalAudioTrack> {
+        val file = File(context.filesDir, MUSIC_CACHE_FILENAME)
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val raw = file.readText()
+            if (raw.isBlank()) return emptyList()
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        LocalAudioTrack(
+                            id = o.getString("id"),
+                            title = o.getString("title"),
+                            artist = o.optString("artist", "ARCHIVO LOCAL"),
+                            folderName = o.optString("folderName", "MÚSICA"),
+                            folderPath = o.optString("folderPath", "RAÍZ"),
+                            durationMs = o.optLong("durationMs", 0L),
+                            extension = o.optString("extension", "MP3"),
+                            sizeLabel = o.optString("sizeLabel", "-- KB"),
+                            uriString = o.getString("uriString"),
+                            dateModifiedMs = o.optLong("dateModifiedMs", 0L),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
     }
 
     suspend fun saveQuests(quests: List<QuestItem>) {

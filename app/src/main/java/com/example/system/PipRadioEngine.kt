@@ -61,9 +61,11 @@ class PipRadioEngine(private val scope: CoroutineScope) {
 
     private var transitionJob: Job? = null
     private var microFadeJob: Job? = null
+    private var seekFadeJob: Job? = null
     private var preloadJob: Job? = null
     private val transitionSeq = AtomicLong(0L)
     private val preloadSeq = AtomicLong(0L)
+    private val seekSeq = AtomicLong(0L)
 
     @Volatile
     private var currentStation: RadioStation? = null
@@ -269,7 +271,9 @@ class PipRadioEngine(private val scope: CoroutineScope) {
         masterVolume = initialVolume.coerceIn(0f, 1f)
         val seq = transitionSeq.incrementAndGet()
         preloadSeq.incrementAndGet()
+        seekSeq.incrementAndGet()
         preloadJob?.cancel()
+        seekFadeJob?.cancel()
         microFadeJob?.cancel()
         transitionJob?.cancel()
 
@@ -488,7 +492,9 @@ class PipRadioEngine(private val scope: CoroutineScope) {
     fun pauseLocalAudioSmooth(onPaused: () -> Unit = {}) {
         val seq = transitionSeq.incrementAndGet()
         preloadSeq.incrementAndGet()
+        seekSeq.incrementAndGet()
         preloadJob?.cancel()
+        seekFadeJob?.cancel()
         transitionJob?.cancel()
         microFadeJob?.cancel()
 
@@ -562,12 +568,47 @@ class PipRadioEngine(private val scope: CoroutineScope) {
         return true
     }
 
-    fun seekTo(positionMs: Long) {
+    fun seekToSmooth(positionMs: Long) {
         val primary = activeDeck()
-        runCatching {
-            val mp = primary.player ?: return@runCatching
-            val dur = mp.duration.coerceAtLeast(0)
-            mp.seekTo(positionMs.toInt().coerceIn(0, dur))
+        val mp = primary.player ?: return
+        val dur = runCatching { mp.duration.coerceAtLeast(0) }.getOrDefault(0)
+        val clamped = positionMs.toInt().coerceIn(0, dur)
+
+        if (!isUnitPlaying(primary) || transitionJob?.isActive == true) {
+            runCatching { mp.seekTo(clamped) }
+            return
+        }
+
+        val mySeekSeq = seekSeq.incrementAndGet()
+        seekFadeJob?.cancel()
+        seekFadeJob = scope.launch {
+            val startGain = primary.gain.coerceIn(0.1f, 1f)
+            val downMs = 95L
+            val downStart = SystemClock.elapsedRealtime()
+            while (isActive && seekSeq.get() == mySeekSeq) {
+                val t = ((SystemClock.elapsedRealtime() - downStart).toFloat() / downMs).coerceIn(0f, 1f)
+                primary.gain = (startGain * cos(t * PI * 0.5).toFloat()).coerceIn(0f, 1f)
+                applySingleDeckVolume(primary)
+                if (t >= 1f) break
+                delay(20L)
+            }
+            if (seekSeq.get() != mySeekSeq) return@launch
+
+            runCatching { mp.seekTo(clamped) }
+
+            val upMs = 115L
+            val upStart = SystemClock.elapsedRealtime()
+            while (isActive && seekSeq.get() == mySeekSeq) {
+                val t = ((SystemClock.elapsedRealtime() - upStart).toFloat() / upMs).coerceIn(0f, 1f)
+                primary.gain = sin(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                applySingleDeckVolume(primary)
+                if (t >= 1f) break
+                delay(20L)
+            }
+            if (seekSeq.get() == mySeekSeq) {
+                primary.gain = 1f
+                applySingleDeckVolume(primary)
+            }
         }
     }
 
@@ -694,7 +735,9 @@ class PipRadioEngine(private val scope: CoroutineScope) {
     private fun stopLocalMedia() {
         transitionSeq.incrementAndGet()
         preloadSeq.incrementAndGet()
+        seekSeq.incrementAndGet()
         preloadJob?.cancel()
+        seekFadeJob?.cancel()
         transitionJob?.cancel()
         microFadeJob?.cancel()
         releaseDeck(deckA)
