@@ -69,4 +69,4 @@ enum class PhosphorPreset(
 }
 
 val AmoledBlack = Color(0xFF000000)
-val AmoledSurface = Color(0xFF050A06)
+val AmoledSurface = Color(0xFF000000)

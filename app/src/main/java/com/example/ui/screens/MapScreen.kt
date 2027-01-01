@@ -904,6 +904,7 @@ private fun UnifiedOfflineMapSection(
             onNavigateToPoi = onNavigateToPoi,
             onViewportBoundsChanged = onViewportChanged,
             onTileSaved = onTileSavedRefresh,
+            animationsActive = state.areAnimationsActive,
         )
 
         Surface(

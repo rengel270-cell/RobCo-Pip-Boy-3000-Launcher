@@ -518,6 +518,59 @@ object OfflineMapHelper {
         return if (cacheDir.exists()) cacheDir.deleteRecursively() else true
     }
 
+    /**
+     * Cleans stray temporary browsed tiles at z >= 11 that do NOT belong to any saved offline zone,
+     * while strictly keeping z <= 10 base country tiles and all downloadedZones intact.
+     */
+    fun cleanTemporaryUnpinnedTiles(
+        context: Context,
+        downloadedZones: List<DownloadedMapZone>,
+    ): Long {
+        val rootDir = File(context.filesDir, "osm_tiles")
+        if (!rootDir.exists()) return 0L
+
+        val protectedByLayer = HashMap<String, HashSet<Triple<Int, Int, Int>>>()
+        downloadedZones.forEach { zone ->
+            val set = protectedByLayer.getOrPut(zone.layerDir) { HashSet() }
+            set.addAll(
+                buildTileJobsForBounds(
+                    north = zone.north,
+                    south = zone.south,
+                    east = zone.east,
+                    west = zone.west,
+                    minZoom = zone.minZoom,
+                    maxZoom = zone.maxZoom,
+                    hardCap = 12000,
+                ),
+            )
+        }
+
+        var freedBytes = 0L
+        rootDir.listFiles()?.filter { it.isDirectory }?.forEach { layerDir ->
+            val protectedSet = protectedByLayer[layerDir.name] ?: emptySet()
+            layerDir.listFiles()?.filter { it.isDirectory }?.forEach { zDir ->
+                val z = zDir.name.toIntOrNull() ?: return@forEach
+                if (z <= 10) return@forEach // Keep country-level highway/base tiles
+                zDir.listFiles()?.filter { it.isDirectory }?.forEach { xDir ->
+                    val x = xDir.name.toIntOrNull() ?: return@forEach
+                    xDir.listFiles()?.filter { it.isFile }?.forEach { tileFile ->
+                        val y = tileFile.nameWithoutExtension.toIntOrNull() ?: return@forEach
+                        val triple = Triple(z, x, y)
+                        if (triple !in protectedSet) {
+                            val len = tileFile.length()
+                            if (tileFile.delete()) {
+                                freedBytes += len
+                            }
+                        }
+                    }
+                    if (xDir.listFiles()?.isEmpty() == true) xDir.delete()
+                }
+                if (zDir.listFiles()?.isEmpty() == true) zDir.delete()
+            }
+        }
+        return freedBytes
+    }
+
     fun latLonToTile(lat: Double, lon: Double, zoom: Int): Pair<Int, Int> {
         val clampedLat = lat.coerceIn(-85.0511, 85.0511)
         val n = 2.0.pow(zoom)

@@ -75,7 +75,6 @@ class DeviceHardwareController(private val context: Context) {
 
     private var lastStepTimestampMs = 0L
     private var accelBaseline = 9.81f
-    private var initialHardwareStepCount: Float? = null
 
     fun readBattery(): BatterySnapshot {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -234,20 +233,6 @@ class DeviceHardwareController(private val context: Context) {
 
     fun launchApp(packageName: String): Boolean {
         return AppDrawerHelper.launchApp(context, packageName)
-    }
-
-    fun openDeefitProApp(): String? {
-        val apps = AppDrawerHelper.getInstalledApps(context)
-        val match = apps.firstOrNull {
-            val pkg = it.packageName.lowercase(Locale.ROOT)
-            val lbl = it.label.lowercase(Locale.ROOT)
-            pkg.contains("deefit") || lbl.contains("deefit") || pkg.contains("qifit") || lbl.contains("qifit")
-        }
-        return if (match != null && AppDrawerHelper.launchApp(context, match.packageName)) {
-            match.label
-        } else {
-            null
-        }
     }
 
     fun openSystemAction(action: String): Boolean {
@@ -619,30 +604,41 @@ class DeviceHardwareController(private val context: Context) {
         }
     }
 
+    fun hasHardwareStepCounter(): Boolean {
+        return sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
+    }
+
     fun startSensors(
         stepCounterEnabled: Boolean = true,
+        needAccelerometer: Boolean = true,
+        needLight: Boolean = true,
+        needCompass: Boolean = false,
         onAccelerometer: (Float, Float, Float, Boolean) -> Unit,
-        onHardwareStepDelta: (Int) -> Unit,
+        onHardwareStepTotal: (Float) -> Unit,
         onLightLux: (Float) -> Unit,
         onCompassAzimuth: (Float) -> Unit,
     ) {
         val sm = sensorManager ?: return
         stopSensors()
-        initialHardwareStepCount = null
 
-        val accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val stepCounterSensor = if (stepCounterEnabled && hasActivityRecognitionPermission()) {
             sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
         } else {
             null
         }
-        val lightSensor = sm.getDefaultSensor(Sensor.TYPE_LIGHT)
-        val rotationSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val hasHwStepSensor = stepCounterSensor != null
+        val shouldRegisterAccel = needAccelerometer || (stepCounterEnabled && !hasHwStepSensor)
+        val accelSensor = if (shouldRegisterAccel) sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+        val lightSensor = if (needLight) sm.getDefaultSensor(Sensor.TYPE_LIGHT) else null
+        val rotationSensor = if (needCompass) sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) else null
+
+        if (accelSensor == null && stepCounterSensor == null && lightSensor == null && rotationSensor == null) {
+            return
+        }
 
         val rotationMatrix = FloatArray(9)
         val remappedMatrix = FloatArray(9)
         val orientation = FloatArray(3)
-        val hasHwStepSensor = stepCounterSensor != null
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -664,17 +660,7 @@ class DeviceHardwareController(private val context: Context) {
 
                     Sensor.TYPE_STEP_COUNTER -> {
                         if (!stepCounterEnabled) return
-                        val rawTotal = event.values[0]
-                        val base = initialHardwareStepCount
-                        if (base == null) {
-                            initialHardwareStepCount = rawTotal
-                        } else {
-                            val delta = (rawTotal - base).toInt().coerceAtLeast(0)
-                            if (delta > 0) {
-                                initialHardwareStepCount = rawTotal
-                                onHardwareStepDelta(delta)
-                            }
-                        }
+                        onHardwareStepTotal(event.values[0])
                     }
 
                     Sensor.TYPE_LIGHT -> onLightLux(event.values[0])
@@ -714,7 +700,10 @@ class DeviceHardwareController(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun startLocationUpdates(onLocation: (Location) -> Unit) {
+    fun startLocationUpdates(
+        highAccuracyMoto: Boolean = false,
+        onLocation: (Location) -> Unit,
+    ) {
         if (!hasLocationPermission()) return
         val lm = locationManager ?: return
         stopLocationUpdates()
@@ -726,14 +715,19 @@ class DeviceHardwareController(private val context: Context) {
         val listener = LocationListener { location -> onLocation(location) }
         locationListener = listener
 
+        val gpsMinTime = if (highAccuracyMoto) 1000L else 3500L
+        val gpsMinDist = if (highAccuracyMoto) 1f else 5f
+        val netMinTime = if (highAccuracyMoto) 2500L else 8000L
+        val netMinDist = if (highAccuracyMoto) 3f else 12f
+
         if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
             runCatching {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, listener)
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsMinTime, gpsMinDist, listener)
             }
         }
         if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
             runCatching {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 3f, listener)
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, netMinTime, netMinDist, listener)
             }
         }
     }

@@ -41,6 +41,7 @@ data class PersistedSnapshot(
 class PipPreferencesRepository(private val context: Context) {
 
     private val displayPrefs = context.getSharedPreferences(DISPLAY_PREFS_NAME, Context.MODE_PRIVATE)
+    private val healthPrefs = context.getSharedPreferences(HEALTH_PREFS_NAME, Context.MODE_PRIVATE)
 
     fun readFullscreenImmersiveSync(): Boolean =
         displayPrefs.getBoolean(KEY_FULLSCREEN_HIDE_STATUS_BAR, true)
@@ -49,9 +50,76 @@ class PipPreferencesRepository(private val context: Context) {
         displayPrefs.edit().putBoolean(KEY_FULLSCREEN_HIDE_STATUS_BAR, enabled).apply()
     }
 
+    data class DailyStepRecord(
+        val steps: Int,
+        val dateYyyyMmDd: String,
+        val lastHwCounterTotal: Float,
+    )
+
+    data class SavedPpgRecord(
+        val bpm: Int?,
+        val spo2: Int?,
+        val timeText: String?,
+    )
+
+    fun readDailyStepsSync(todayYyyyMmDd: String): DailyStepRecord {
+        val savedDate = healthPrefs.getString(KEY_STEPS_DATE, "") ?: ""
+        val savedHw = healthPrefs.getFloat(KEY_HW_STEP_TOTAL, -1f)
+        return if (savedDate == todayYyyyMmDd) {
+            DailyStepRecord(
+                steps = healthPrefs.getInt(KEY_DAILY_STEPS, 0).coerceAtLeast(0),
+                dateYyyyMmDd = savedDate,
+                lastHwCounterTotal = savedHw,
+            )
+        } else {
+            // Midnight / new day rollover: reset daily steps to 0 while preserving hardware baseline
+            healthPrefs.edit()
+                .putInt(KEY_DAILY_STEPS, 0)
+                .putString(KEY_STEPS_DATE, todayYyyyMmDd)
+                .apply()
+            DailyStepRecord(
+                steps = 0,
+                dateYyyyMmDd = todayYyyyMmDd,
+                lastHwCounterTotal = savedHw,
+            )
+        }
+    }
+
+    fun saveDailyStepsSync(steps: Int, dateYyyyMmDd: String, lastHwCounterTotal: Float? = null) {
+        val editor = healthPrefs.edit()
+            .putInt(KEY_DAILY_STEPS, steps.coerceAtLeast(0))
+            .putString(KEY_STEPS_DATE, dateYyyyMmDd)
+        if (lastHwCounterTotal != null) {
+            editor.putFloat(KEY_HW_STEP_TOTAL, lastHwCounterTotal)
+        }
+        editor.apply()
+    }
+
+    fun readSavedPpgSync(): SavedPpgRecord {
+        val bpm = healthPrefs.getInt(KEY_LAST_PPG_BPM, -1).takeIf { it in 35..220 }
+        val spo2 = healthPrefs.getInt(KEY_LAST_PPG_SPO2, -1).takeIf { it in 70..100 }
+        val time = healthPrefs.getString(KEY_LAST_PPG_TIME, null)
+        return SavedPpgRecord(bpm = bpm, spo2 = spo2, timeText = time)
+    }
+
+    fun savePpgResultSync(bpm: Int, spo2: Int, timeText: String) {
+        healthPrefs.edit()
+            .putInt(KEY_LAST_PPG_BPM, bpm)
+            .putInt(KEY_LAST_PPG_SPO2, spo2)
+            .putString(KEY_LAST_PPG_TIME, timeText)
+            .apply()
+    }
+
     private companion object {
         const val DISPLAY_PREFS_NAME = "pipboy_display_prefs"
         const val KEY_FULLSCREEN_HIDE_STATUS_BAR = "fullscreen_hide_status_bar"
+        const val HEALTH_PREFS_NAME = "pipboy_health_prefs"
+        const val KEY_DAILY_STEPS = "daily_phone_steps"
+        const val KEY_STEPS_DATE = "daily_steps_date"
+        const val KEY_HW_STEP_TOTAL = "hw_step_counter_total"
+        const val KEY_LAST_PPG_BPM = "last_ppg_bpm"
+        const val KEY_LAST_PPG_SPO2 = "last_ppg_spo2"
+        const val KEY_LAST_PPG_TIME = "last_ppg_time"
     }
 
     private object Keys {
@@ -66,7 +134,10 @@ class PipPreferencesRepository(private val context: Context) {
         val NIGHT_MODE = booleanPreferencesKey("night_mode")
         val AMOLED_SLEEP_GUARD = booleanPreferencesKey("amoled_sleep_guard")
         val PHONE_PEDOMETER = booleanPreferencesKey("phone_pedometer_enabled")
+        val AUTO_OPTIMIZE = booleanPreferencesKey("auto_optimize_enabled")
         val STEP_GOAL = intPreferencesKey("step_goal")
+        val USER_WEIGHT_KG = floatPreferencesKey("user_weight_kg")
+        val USER_HEIGHT_CM = floatPreferencesKey("user_height_cm")
         val PINNED_PACKAGES = stringSetPreferencesKey("pinned_packages")
         val MAP_PRIMARY_MODE = stringPreferencesKey("map_primary_mode")
         val MAP_STYLE = stringPreferencesKey("map_style")
@@ -83,6 +154,9 @@ class PipPreferencesRepository(private val context: Context) {
         val DOWNLOADED_ZONES_JSON = stringPreferencesKey("downloaded_zones_json")
         val SPECIAL_JSON = stringPreferencesKey("special_json")
         val ACTIVE_PERKS = stringSetPreferencesKey("active_perks")
+        val CROSSFADE_DURATION_SEC = floatPreferencesKey("crossfade_duration_sec")
+        val CROSSFADE_MANUAL_CHANGE = booleanPreferencesKey("crossfade_manual_change")
+        val CROSSFADE_EXPONENTIAL = booleanPreferencesKey("crossfade_exponential")
     }
 
     val snapshotFlow: Flow<PersistedSnapshot> = context.pipDataStore.data.map { prefs ->
@@ -99,7 +173,13 @@ class PipPreferencesRepository(private val context: Context) {
             amoledSleepGuardEnabled = prefs[Keys.AMOLED_SLEEP_GUARD] ?: true,
             fullscreenImmersiveEnabled = readFullscreenImmersiveSync(),
             phonePedometerEnabled = prefs[Keys.PHONE_PEDOMETER] ?: true,
+            autoOptimizeEnabled = prefs[Keys.AUTO_OPTIMIZE] ?: true,
             stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
+            userWeightKg = (prefs[Keys.USER_WEIGHT_KG] ?: 70f).coerceIn(35f, 160f),
+            userHeightCm = (prefs[Keys.USER_HEIGHT_CM] ?: 170f).coerceIn(130f, 215f),
+            crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 2.5f).coerceIn(0.5f, 10.0f),
+            crossfadeOnManualChange = prefs[Keys.CROSSFADE_MANUAL_CHANGE] ?: true,
+            exponentialCrossfade = prefs[Keys.CROSSFADE_EXPONENTIAL] ?: true,
         )
 
         val mapPrimaryModeName = prefs[Keys.MAP_PRIMARY_MODE] ?: MapPrimaryMode.OFFLINE_LOCAL.name
@@ -148,7 +228,13 @@ class PipPreferencesRepository(private val context: Context) {
             prefs[Keys.NIGHT_MODE] = settings.nightModeEnabled
             prefs[Keys.AMOLED_SLEEP_GUARD] = settings.amoledSleepGuardEnabled
             prefs[Keys.PHONE_PEDOMETER] = settings.phonePedometerEnabled
+            prefs[Keys.AUTO_OPTIMIZE] = settings.autoOptimizeEnabled
             prefs[Keys.STEP_GOAL] = settings.stepGoal
+            prefs[Keys.USER_WEIGHT_KG] = settings.userWeightKg
+            prefs[Keys.USER_HEIGHT_CM] = settings.userHeightCm
+            prefs[Keys.CROSSFADE_DURATION_SEC] = settings.crossfadeDurationSec
+            prefs[Keys.CROSSFADE_MANUAL_CHANGE] = settings.crossfadeOnManualChange
+            prefs[Keys.CROSSFADE_EXPONENTIAL] = settings.exponentialCrossfade
         }
     }
 

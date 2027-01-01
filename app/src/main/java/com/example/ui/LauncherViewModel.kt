@@ -4,11 +4,13 @@ import android.app.Application
 import android.content.Intent
 import android.location.Location
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.Coil
 import com.example.ActiveStatusNotification
-import com.example.WatchBridge
+import com.example.PipNotificationBridge
 import com.example.data.DataSubTab
 import com.example.data.DownloadedMapZone
 import com.example.data.GalleryItem
@@ -32,6 +34,7 @@ import com.example.data.QuestItem
 import com.example.data.RadioStation
 import com.example.data.RoutePoint
 import com.example.data.StatSubTab
+import com.example.data.TelemetryState
 import com.example.data.VaultMood
 import com.example.data.defaultPerks
 import com.example.data.defaultSpecialAttrs
@@ -43,10 +46,11 @@ import com.example.system.PipRadioEngine
 import com.example.system.PpgCameraScanner
 import com.example.system.WeatherService
 import com.example.ui.theme.PhosphorPreset
-import kotlin.math.roundToInt
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,10 +68,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val hardware = DeviceHardwareController(application)
     private val ppgScanner = PpgCameraScanner(application)
     private val radioEngine = PipRadioEngine(viewModelScope)
+    private val powerManager = application.getSystemService(PowerManager::class.java)
+
+    private var currentStepsDate: String = todayStepDateKey()
+    private var lastHwStepTotal: Float = -1f
+
+    private val initialStepRecord = repo.readDailyStepsSync(currentStepsDate).also {
+        lastHwStepTotal = it.lastHwCounterTotal
+    }
+    private val initialPpgRecord = repo.readSavedPpgSync()
 
     private val _uiState = MutableStateFlow(
         PipUiState(
             settings = PipSettings(fullscreenImmersiveEnabled = repo.readFullscreenImmersiveSync()),
+            telemetry = TelemetryState(
+                phoneSteps = initialStepRecord.steps,
+                bpm = initialPpgRecord.bpm,
+                spo2 = initialPpgRecord.spo2,
+                lastPpgTimeText = initialPpgRecord.timeText,
+            ),
             mediaVolume = hardware.getMediaVolumeNormalized(),
             wifiStatusLabel = hardware.getWifiStatusLabel(),
             isOnline = hardware.isNetworkOnline(),
@@ -89,6 +108,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var osrmRouteJob: Job? = null
     private var poiJob: Job? = null
     private var motoJob: Job? = null
+    private var optimizeJob: Job? = null
     private var lastMotoLocation: Location? = null
     private var lastPedometerEnabled: Boolean? = null
     private var lastViewportBounds: DoubleArray? = null
@@ -97,19 +117,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var lastWeatherFetchMs: Long = 0L
     private var lastWeatherHadGps: Boolean = false
     private var hasRestoredPersistedMapsAndMusic: Boolean = false
+    private var isAppForeground: Boolean = true
+    private var isScreenInteractive: Boolean = true
+    private var lastBatteryPctSeen: Int = 100
+    private var lastAutoOptimizeMs: Long = 0L
+    private var autoCrossfadeTriggeredForTrackId: String? = null
 
     init {
         observePersistedState()
-        observeDeefitBridge()
+        observeNotificationBridge()
+        observeRadioMixStatus()
         startClockAndTelemetryLoop()
-        startHardwareSensors()
+        updateSensorRegistration()
         refreshPermissionFlags()
         refreshInstalledApps()
         refreshOfflineMapTileCount()
         loadCachedPoisFromDisk()
         fetchWeatherIfNeeded(force = true)
-        appendLog("Núcleo ROBCO PIP-OS v3.00 inicializado.")
+        appendLog("Núcleo ROBCO PIP-OS v3.00 autónomo inicializado.")
     }
+
+    private fun todayStepDateKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     private fun observePersistedState() {
         viewModelScope.launch {
@@ -150,7 +179,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 if (pedometerChanged || initialDisablePedometer) {
-                    startHardwareSensors(snap.settings.phonePedometerEnabled)
+                    updateSensorRegistration()
                 }
                 if (isFirstRestore && snap.savedSafFolderUris.isNotEmpty()) {
                     restoreSavedSafFolders(snap.savedSafFolderUris)
@@ -183,99 +212,191 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun observeDeefitBridge() {
+    private fun observeNotificationBridge() {
         viewModelScope.launch {
-            WatchBridge.state.collect { bridge ->
+            PipNotificationBridge.state.collect { bridge ->
                 val nowMs = System.currentTimeMillis()
                 _uiState.update { state ->
-                    val isNewSync = bridge.lastSyncTime != null &&
-                        bridge.lastSyncTime != state.deefitLastSyncTime
+                    val isNewAlert = bridge.lastNotificationTime != null &&
+                        bridge.recentNotifications.size > state.notifications.size
                     state.copy(
-                        isDeefitBridgeEnabled = bridge.connected || hardware.isNotificationListenerEnabled(),
-                        deefitLastSyncTime = bridge.lastSyncTime,
-                        deefitLastMessage = bridge.lastSyncText.ifBlank { bridge.lastMessage },
+                        isNotificationAccessEnabled = bridge.connected || hardware.isNotificationListenerEnabled(),
                         hudNotificationCount = bridge.notificationCount,
-                        watchStepsText = bridge.stepsWatch,
-                        watchKcalText = bridge.kcalWatch,
-                        watchHeartRateText = bridge.bpmWatch,
-                        watchSpo2Text = bridge.spo2Watch,
-                        watchBatteryText = bridge.batteryWatch,
-                        watchSleepText = bridge.sleepWatch,
                         notifications = bridge.recentNotifications,
                         activeStatusNotifications = bridge.activeStatusNotifications,
                         activeStatusNotificationCount = bridge.activeStatusNotificationCount,
-                        lastDeefitAlertTimestampMs = if (isNewSync) nowMs else state.lastDeefitAlertTimestampMs,
-                        telemetry = state.telemetry.copy(
-                            bpm = bridge.syncedBpm ?: state.telemetry.bpm,
-                            spo2 = bridge.syncedSpo2 ?: state.telemetry.spo2,
-                            watchSteps = bridge.syncedSteps ?: state.telemetry.watchSteps,
-                            watchKcal = bridge.syncedKcal ?: state.telemetry.watchKcal,
-                            watchDistanceKm = bridge.syncedDistanceKm ?: state.telemetry.watchDistanceKm,
-                            watchBatteryPct = bridge.syncedWatchBatteryPct ?: state.telemetry.watchBatteryPct,
-                            systolic = bridge.syncedSystolic ?: state.telemetry.systolic,
-                            diastolic = bridge.syncedDiastolic ?: state.telemetry.diastolic,
-                        ),
+                        lastNotificationAlertTimestampMs = if (isNewAlert) nowMs else state.lastNotificationAlertTimestampMs,
                     ).withSyncedAutoMood(nowMs)
                 }
             }
         }
     }
 
-    private fun startClockAndTelemetryLoop() {
-        val esLocale = Locale("es", "ES")
+    private fun observeRadioMixStatus() {
         viewModelScope.launch {
-            while (isActive) {
-                val now = Date()
-                val use24 = _uiState.value.settings.use24HourClock
-                val hourPattern = if (use24) "HH" else "hh"
-                val hours = SimpleDateFormat(hourPattern, Locale.getDefault()).format(now)
-                val minutes = SimpleDateFormat("mm", Locale.getDefault()).format(now)
-                val seconds = SimpleDateFormat("ss", Locale.getDefault()).format(now)
-                val amPm = if (use24) "24H" else SimpleDateFormat("a", Locale.US).format(now).uppercase()
-                val dateStr = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(now)
-                val fullDateStr = SimpleDateFormat("EEEE, dd MMMM yyyy", esLocale)
-                    .format(now)
-                    .uppercase(esLocale)
-                val battery = hardware.readBattery()
-                val listenerEnabled = hardware.isNotificationListenerEnabled()
-                val wifiLabel = hardware.getWifiStatusLabel()
-                val online = hardware.isNetworkOnline()
-                val bluetoothEnabled = hardware.isBluetoothEnabled()
-                val networkType = hardware.getTerminalNetworkType()
-
-                val nowMs = System.currentTimeMillis()
+            radioEngine.mixStatus.collect { mix ->
                 _uiState.update { state ->
-                    val fallbackStatus = if (!online && state.telemetry.weatherTempC == null) {
-                        "SIN RED"
-                    } else {
-                        state.telemetry.weatherStatus
+                    val preloadedTitle = mix.preloadedTrackId?.let { id ->
+                        state.localTracks.firstOrNull { it.id == id }?.title
                     }
                     state.copy(
-                        hoursText = hours,
-                        minutesText = minutes,
-                        secondsText = seconds,
-                        amPmText = amPm,
-                        dateText = dateStr,
-                        fullDateText = fullDateStr,
-                        wifiStatusLabel = wifiLabel,
-                        isOnline = online,
-                        isBluetoothEnabled = bluetoothEnabled,
-                        terminalNetworkType = networkType,
-                        isDeefitBridgeEnabled = listenerEnabled || WatchBridge.state.value.connected,
-                        telemetry = state.telemetry.copy(
-                            batteryPct = battery.percentage,
-                            batteryTempC = battery.tempC,
-                            batteryVoltageMv = battery.voltageMv,
-                            isCharging = battery.isCharging,
-                            weatherStatus = fallbackStatus,
-                        ),
-                    ).withSyncedAutoMood(nowMs)
+                        activeDeckLabel = mix.activeDeckLabel,
+                        incomingDeckLabel = mix.incomingDeckLabel,
+                        isCrossfading = mix.isCrossfading,
+                        crossfadeProgress = mix.progress,
+                        outgoingDeckGain = mix.outgoingGain,
+                        incomingDeckGain = mix.incomingGain,
+                        preloadedNextTrackTitle = preloadedTitle,
+                    )
                 }
-                if (online && (nowMs - lastWeatherFetchMs >= 15 * 60_000L || _uiState.value.telemetry.weatherTempC == null)) {
-                    fetchWeatherIfNeeded()
-                }
-                delay(1000L)
             }
+        }
+    }
+
+    private fun startClockAndTelemetryLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                refreshClockAndSystemStatusNow()
+                val delayMs = if (isAppForeground && isScreenInteractive) 15_000L else 60_000L
+                delay(delayMs)
+            }
+        }
+    }
+
+    fun onTimeTick() {
+        refreshClockAndSystemStatusNow()
+    }
+
+    fun onAppForeground() {
+        isAppForeground = true
+        isScreenInteractive = true
+        refreshClockAndSystemStatusNow()
+        updateAnimationsAndPowerState()
+        updateSensorRegistration()
+        updateLocationRegistration()
+    }
+
+    fun onAppBackground() {
+        isAppForeground = false
+        cancelPpgMeasurement(closeModal = true, silent = true)
+        hardware.stopSensors()
+        if (!_uiState.value.motoTripRunning) {
+            hardware.stopLocationUpdates()
+        }
+        updateAnimationsAndPowerState()
+    }
+
+    fun onScreenOff() {
+        isScreenInteractive = false
+        cancelPpgMeasurement(closeModal = true, silent = true)
+        hardware.stopSensors()
+        hardware.stopLocationUpdates()
+        updateAnimationsAndPowerState()
+        if (_uiState.value.settings.autoOptimizeEnabled) {
+            maybeTriggerAutoOptimize("PANTALLA APAGADA")
+        }
+    }
+
+    fun onScreenOn() {
+        isScreenInteractive = true
+        refreshClockAndSystemStatusNow()
+        updateAnimationsAndPowerState()
+        updateSensorRegistration()
+        updateLocationRegistration()
+    }
+
+    private fun updateAnimationsAndPowerState() {
+        val state = _uiState.value
+        val systemPowerSave = powerManager?.isPowerSaveMode == true
+        val lowBattery = state.telemetry.batteryPct < 20 && !state.telemetry.isCharging
+        val lowPowerFx = systemPowerSave || lowBattery
+        val animationsActive = isAppForeground && isScreenInteractive && !lowPowerFx
+        _uiState.update {
+            it.copy(
+                lowPowerFxDisabled = lowPowerFx,
+                areAnimationsActive = animationsActive,
+            )
+        }
+    }
+
+    private fun ensureTodayStepRollover() {
+        val today = todayStepDateKey()
+        if (today == currentStepsDate) return
+        currentStepsDate = today
+        repo.saveDailyStepsSync(0, today, lastHwStepTotal.takeIf { it >= 0f })
+        _uiState.update { state ->
+            state.copy(
+                telemetry = state.telemetry.copy(phoneSteps = 0),
+            ).withSyncedAutoMood()
+        }
+        appendLog("STAT // Reinicio diario automático de pasos (00:00).")
+    }
+
+    private fun refreshClockAndSystemStatusNow() {
+        ensureTodayStepRollover()
+        val esLocale = Locale("es", "ES")
+        val now = Date()
+        val use24 = _uiState.value.settings.use24HourClock
+        val hourPattern = if (use24) "HH" else "hh"
+        val hours = SimpleDateFormat(hourPattern, Locale.getDefault()).format(now)
+        val minutes = SimpleDateFormat("mm", Locale.getDefault()).format(now)
+        val seconds = SimpleDateFormat("ss", Locale.getDefault()).format(now)
+        val amPm = if (use24) "24H" else SimpleDateFormat("a", Locale.US).format(now).uppercase()
+        val dateStr = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(now)
+        val fullDateStr = SimpleDateFormat("EEEE, dd MMMM yyyy", esLocale)
+            .format(now)
+            .uppercase(esLocale)
+
+        val battery = hardware.readBattery()
+        val listenerEnabled = hardware.isNotificationListenerEnabled()
+        val wifiLabel = hardware.getWifiStatusLabel()
+        val online = hardware.isNetworkOnline()
+        val bluetoothEnabled = hardware.isBluetoothEnabled()
+        val networkType = hardware.getTerminalNetworkType()
+
+        val systemPowerSave = powerManager?.isPowerSaveMode == true
+        val lowBattery = battery.percentage < 20 && !battery.isCharging
+        val droppedBelow20 = lastBatteryPctSeen >= 20 && battery.percentage < 20 && !battery.isCharging
+        lastBatteryPctSeen = battery.percentage
+
+        val lowPowerFx = systemPowerSave || lowBattery
+        val animationsActive = isAppForeground && isScreenInteractive && !lowPowerFx
+
+        val nowMs = System.currentTimeMillis()
+        _uiState.update { state ->
+            val fallbackStatus = if (!online && state.telemetry.weatherTempC == null) {
+                "SIN RED"
+            } else {
+                state.telemetry.weatherStatus
+            }
+            state.copy(
+                hoursText = hours,
+                minutesText = minutes,
+                secondsText = seconds,
+                amPmText = amPm,
+                dateText = dateStr,
+                fullDateText = fullDateStr,
+                wifiStatusLabel = wifiLabel,
+                isOnline = online,
+                isBluetoothEnabled = bluetoothEnabled,
+                terminalNetworkType = networkType,
+                isNotificationAccessEnabled = listenerEnabled || PipNotificationBridge.state.value.connected,
+                lowPowerFxDisabled = lowPowerFx,
+                areAnimationsActive = animationsActive,
+                telemetry = state.telemetry.copy(
+                    batteryPct = battery.percentage,
+                    batteryTempC = battery.tempC,
+                    batteryVoltageMv = battery.voltageMv,
+                    isCharging = battery.isCharging,
+                    weatherStatus = fallbackStatus,
+                ),
+            ).withSyncedAutoMood(nowMs)
+        }
+        if (droppedBelow20 && _uiState.value.settings.autoOptimizeEnabled) {
+            maybeTriggerAutoOptimize("BATERÍA < 20%")
+        }
+        if (isAppForeground && online && (nowMs - lastWeatherFetchMs >= 15 * 60_000L || _uiState.value.telemetry.weatherTempC == null)) {
+            fetchWeatherIfNeeded()
         }
     }
 
@@ -310,14 +431,33 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startHardwareSensors(
-        stepCounterEnabled: Boolean = _uiState.value.settings.phonePedometerEnabled,
-    ) {
+    private fun updateSensorRegistration() {
+        if (!isAppForeground || !isScreenInteractive) {
+            hardware.stopSensors()
+            return
+        }
+        val s = _uiState.value
+        val pedometerEnabled = s.settings.phonePedometerEnabled
+        val needCompass = s.activeTab == MainTab.MAP
+        val needAccel = (s.activeTab == MainTab.STAT && s.statSubTab == StatSubTab.VITALS) ||
+            (pedometerEnabled && !hardware.hasHardwareStepCounter())
+        val needLight = s.isAutoMoodEnabled && s.activeTab != MainTab.MAP
+
         hardware.startSensors(
-            stepCounterEnabled = stepCounterEnabled,
+            stepCounterEnabled = pedometerEnabled,
+            needAccelerometer = needAccel,
+            needLight = needLight,
+            needCompass = needCompass,
             onAccelerometer = { x, y, z, stepped ->
+                if (stepped) ensureTodayStepRollover()
                 _uiState.update { state ->
-                    val newPhoneSteps = if (stepped) state.telemetry.phoneSteps + 1 else state.telemetry.phoneSteps
+                    val newPhoneSteps = if (stepped) {
+                        val next = state.telemetry.phoneSteps + 1
+                        repo.saveDailyStepsSync(next, currentStepsDate, null)
+                        next
+                    } else {
+                        state.telemetry.phoneSteps
+                    }
                     state.copy(
                         telemetry = state.telemetry.copy(
                             accelX = x,
@@ -330,13 +470,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             },
-            onHardwareStepDelta = { delta ->
-                _uiState.update { state ->
-                    state.copy(
-                        telemetry = state.telemetry.copy(
-                            phoneSteps = state.telemetry.phoneSteps + delta,
-                        ),
-                    ).withSyncedAutoMood()
+            onHardwareStepTotal = { rawTotal ->
+                ensureTodayStepRollover()
+                val prevBaseline = lastHwStepTotal
+                if (prevBaseline < 0f || rawTotal < prevBaseline) {
+                    // First calibration or device reboot: anchor baseline cleanly without losing daily steps
+                    lastHwStepTotal = rawTotal
+                    repo.saveDailyStepsSync(_uiState.value.telemetry.phoneSteps, currentStepsDate, rawTotal)
+                } else {
+                    val delta = (rawTotal - prevBaseline).toInt()
+                    if (delta > 0) {
+                        lastHwStepTotal = rawTotal
+                        _uiState.update { state ->
+                            val nextSteps = state.telemetry.phoneSteps + delta
+                            repo.saveDailyStepsSync(nextSteps, currentStepsDate, rawTotal)
+                            state.copy(
+                                telemetry = state.telemetry.copy(phoneSteps = nextSteps),
+                            ).withSyncedAutoMood()
+                        }
+                    }
                 }
             },
             onLightLux = { lux ->
@@ -360,23 +512,85 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun setPhonePedometerEnabled(enabled: Boolean) {
         updateSettings(_uiState.value.settings.copy(phonePedometerEnabled = enabled))
-        startHardwareSensors(enabled)
+        updateSensorRegistration()
         setStatus(
             if (enabled) {
-                "STAT // Podómetro del teléfono ACTIVADO."
+                "STAT // Podómetro nativo del teléfono ACTIVADO."
             } else {
-                "STAT // Podómetro del teléfono DESACTIVADO (pasos reloj intactos)."
+                "STAT // Podómetro nativo del teléfono DESACTIVADO."
             },
         )
     }
 
     fun resetPhoneSteps() {
         haptic()
+        currentStepsDate = todayStepDateKey()
+        repo.saveDailyStepsSync(0, currentStepsDate, lastHwStepTotal.takeIf { it >= 0f })
         _uiState.update { state ->
-            state.copy(telemetry = state.telemetry.copy(phoneSteps = 0))
+            state.copy(telemetry = state.telemetry.copy(phoneSteps = 0)).withSyncedAutoMood()
         }
-        startHardwareSensors(_uiState.value.settings.phonePedometerEnabled)
-        setStatus("STAT // Pasos del teléfono puestos a cero.")
+        updateSensorRegistration()
+        setStatus("STAT // Pasos diarios puestos a cero.")
+    }
+
+    private fun updateLocationRegistration() {
+        val locGranted = hardware.hasLocationPermission()
+        if (!locGranted || !isScreenInteractive || (!isAppForeground && !_uiState.value.motoTripRunning)) {
+            hardware.stopLocationUpdates()
+            return
+        }
+        val highAccMoto = _uiState.value.isMotoModeActive || _uiState.value.motoTripRunning
+        hardware.startLocationUpdates(highAccuracyMoto = highAccMoto) { loc ->
+            val firstFix = !lastWeatherHadGps
+            val prevLoc = lastMotoLocation
+            val rawSpeedKmh = if (loc.hasSpeed()) {
+                loc.speed * 3.6f
+            } else if (prevLoc != null && loc.time > prevLoc.time) {
+                val dtSec = (loc.time - prevLoc.time) / 1000f
+                val distM = prevLoc.distanceTo(loc)
+                if (dtSec > 0.4f && distM >= 2f) (distM / dtSec) * 3.6f else 0f
+            } else {
+                0f
+            }
+            val cleanSpeedKmh = if (rawSpeedKmh < 0.8f) 0f else rawSpeedKmh
+
+            _uiState.update { state ->
+                var nextDistKm = state.motoDistanceKm
+                var nextMaxSpeed = state.motoMaxSpeedKmh
+                var nextAvgSpeed = state.motoAvgSpeedKmh
+
+                if (state.isMotoModeActive && state.motoTripRunning) {
+                    if (prevLoc != null && loc.accuracy <= 65f) {
+                        val deltaM = prevLoc.distanceTo(loc)
+                        if (deltaM in 1.5f..800f) {
+                            nextDistKm += deltaM / 1000f
+                        }
+                    }
+                    lastMotoLocation = loc
+                    nextMaxSpeed = maxOf(nextMaxSpeed, cleanSpeedKmh)
+                    if (state.motoElapsedMs > 2000L) {
+                        nextAvgSpeed = nextDistKm / (state.motoElapsedMs / 3_600_000f)
+                    }
+                } else {
+                    lastMotoLocation = loc
+                }
+
+                state.copy(
+                    telemetry = state.telemetry.copy(
+                        latitude = loc.latitude,
+                        longitude = loc.longitude,
+                        gpsAccuracyM = loc.accuracy,
+                        speedKmh = cleanSpeedKmh,
+                    ),
+                    motoDistanceKm = nextDistKm,
+                    motoMaxSpeedKmh = nextMaxSpeed,
+                    motoAvgSpeedKmh = nextAvgSpeed,
+                )
+            }
+            if (firstFix) {
+                fetchWeatherIfNeeded(force = true)
+            }
+        }
     }
 
     fun refreshPermissionFlags() {
@@ -397,12 +611,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 hasActivityRecognitionPermission = actGranted,
                 hasMediaImagesPermission = imgGranted,
                 hasMediaAudioPermission = audGranted,
-                isDeefitBridgeEnabled = listenerEnabled || WatchBridge.state.value.connected,
+                isNotificationAccessEnabled = listenerEnabled || PipNotificationBridge.state.value.connected,
             )
         }
         if (actGranted && !prevActGranted) {
-            startHardwareSensors(_uiState.value.settings.phonePedometerEnabled)
-            setStatus("STAT // Sensor de pasos físico activado.")
+            updateSensorRegistration()
+            setStatus("STAT // Sensor físico de pasos activado.")
         }
         if (imgGranted && (!prevImgGranted || _uiState.value.devicePhotos.isEmpty())) {
             refreshDeviceGalleryPhotos()
@@ -410,59 +624,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (audGranted && (!prevAudGranted || _uiState.value.localTracks.isEmpty())) {
             scanDeviceMusic()
         }
-        if (locGranted) {
-            hardware.startLocationUpdates { loc ->
-                val firstFix = !lastWeatherHadGps
-                val prevLoc = lastMotoLocation
-                val rawSpeedKmh = if (loc.hasSpeed()) {
-                    loc.speed * 3.6f
-                } else if (prevLoc != null && loc.time > prevLoc.time) {
-                    val dtSec = (loc.time - prevLoc.time) / 1000f
-                    val distM = prevLoc.distanceTo(loc)
-                    if (dtSec > 0.4f && distM >= 2f) (distM / dtSec) * 3.6f else 0f
-                } else {
-                    0f
-                }
-                val cleanSpeedKmh = if (rawSpeedKmh < 0.8f) 0f else rawSpeedKmh
-
-                _uiState.update { state ->
-                    var nextDistKm = state.motoDistanceKm
-                    var nextMaxSpeed = state.motoMaxSpeedKmh
-                    var nextAvgSpeed = state.motoAvgSpeedKmh
-
-                    if (state.isMotoModeActive && state.motoTripRunning) {
-                        if (prevLoc != null && loc.accuracy <= 65f) {
-                            val deltaM = prevLoc.distanceTo(loc)
-                            if (deltaM in 1.5f..800f) {
-                                nextDistKm += deltaM / 1000f
-                            }
-                        }
-                        lastMotoLocation = loc
-                        nextMaxSpeed = maxOf(nextMaxSpeed, cleanSpeedKmh)
-                        if (state.motoElapsedMs > 2000L) {
-                            nextAvgSpeed = nextDistKm / (state.motoElapsedMs / 3_600_000f)
-                        }
-                    } else {
-                        lastMotoLocation = loc
-                    }
-
-                    state.copy(
-                        telemetry = state.telemetry.copy(
-                            latitude = loc.latitude,
-                            longitude = loc.longitude,
-                            gpsAccuracyM = loc.accuracy,
-                            speedKmh = cleanSpeedKmh,
-                        ),
-                        motoDistanceKm = nextDistKm,
-                        motoMaxSpeedKmh = nextMaxSpeed,
-                        motoAvgSpeedKmh = nextAvgSpeed,
-                    )
-                }
-                if (firstFix) {
-                    fetchWeatherIfNeeded(force = true)
-                }
-            }
-        }
+        updateLocationRegistration()
     }
 
     fun refreshInstalledApps() {
@@ -502,7 +664,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (t.batteryTempC >= 42f || (t.bpm != null && t.bpm >= 145)) return VaultMood.ALERTA
         if (state.isPpgMeasuring) return VaultMood.MEDICO
         if (t.bpm != null && t.bpm >= 110) return VaultMood.CARDIO_CORRER
-        if (state.lastDeefitAlertTimestampMs > 0L && (nowMs - state.lastDeefitAlertTimestampMs) in 0L until 18_000L) {
+        if (state.lastNotificationAlertTimestampMs > 0L && (nowMs - state.lastNotificationAlertTimestampMs) in 0L until 18_000L) {
             return VaultMood.CARISMA_TRATO
         }
         if (state.activeTab == MainTab.RADIO || state.isRadioPlaying) return VaultMood.RADIO_MUSICA
@@ -530,7 +692,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 state.statSubTab == StatSubTab.VITALS -> VaultMood.MEDICO
                 state.statSubTab == StatSubTab.SPECIAL -> VaultMood.FUERZA
                 state.statSubTab == StatSubTab.PERKS -> VaultMood.FORTUNA_CHAPAS
-                t.activeSteps >= state.settings.stepGoal -> VaultMood.VICTORIA
+                t.phoneSteps >= state.settings.stepGoal -> VaultMood.VICTORIA
                 t.batteryPct >= 60 && (t.bpm == null || t.bpm in 55..95) -> VaultMood.FELIZ_THUMBS_UP
                 else -> VaultMood.NORMAL
             }
@@ -548,13 +710,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     // Navigation
     fun selectMainTab(tab: MainTab) {
         haptic()
+        if (tab != MainTab.STAT && _uiState.value.isPpgMeasuring) {
+            cancelPpgMeasurement(closeModal = true, silent = true)
+        }
         _uiState.update { it.copy(activeTab = tab).withSyncedAutoMood() }
+        updateSensorRegistration()
         setStatus("SYS // Módulo ${tab.title} activo.")
     }
 
     fun selectStatSubTab(sub: StatSubTab) {
         haptic()
+        if (sub != StatSubTab.VITALS && _uiState.value.isPpgMeasuring) {
+            cancelPpgMeasurement(closeModal = true, silent = true)
+        }
         _uiState.update { it.copy(statSubTab = sub).withSyncedAutoMood() }
+        updateSensorRegistration()
     }
 
     fun selectInvSubTab(sub: InvSubTab) {
@@ -580,10 +750,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(activeTab = MainTab.INV, invSubTab = InvSubTab.APPS).withSyncedAutoMood()
         }
+        updateSensorRegistration()
         setStatus("INV // Cajón de apps abierto para fijar favoritas.")
     }
 
     fun onHomeButtonPressed() {
+        cancelPpgMeasurement(closeModal = true, silent = true)
         _uiState.update {
             it.copy(
                 isNotificationCenterOpen = false,
@@ -594,21 +766,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 statSubTab = StatSubTab.STATUS,
             ).withSyncedAutoMood()
         }
+        updateSensorRegistration()
     }
 
     // Moto Mode / Live Tachometer & Speedometer
     fun openMotoMode() {
         haptic()
         _uiState.update { it.copy(isMotoModeActive = true) }
-        if (hardware.hasLocationPermission()) {
-            refreshPermissionFlags()
-        }
+        updateLocationRegistration()
         setStatus("MOTO // Modo moto y velocímetro GPS en vivo activo.")
     }
 
     fun closeMotoMode() {
         haptic()
         _uiState.update { it.copy(isMotoModeActive = false) }
+        updateLocationRegistration()
         setStatus("MOTO // Modo moto cerrado; pantalla vuelve a ajuste normal.")
     }
 
@@ -678,13 +850,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun clearAllNotifications() {
         haptic()
-        WatchBridge.clearNotifications()
-        setStatus("BRIDGE // Notificaciones limpiadas.")
+        PipNotificationBridge.clearNotifications()
+        setStatus("TERMINAL // Notificaciones limpiadas.")
     }
 
     fun dismissNotification(id: String) {
         haptic()
-        WatchBridge.removeNotification(id)
+        PipNotificationBridge.removeNotification(id)
     }
 
     fun openNotificationSourceApp(appPackage: String, title: String) {
@@ -692,12 +864,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val ok = hardware.launchApp(appPackage)
         if (ok) {
             _uiState.update { it.copy(isNotificationCenterOpen = false) }
-            setStatus("BRIDGE // Abriendo app origen: $title...")
-        } else if (appPackage.contains("deefit", ignoreCase = true) || appPackage.contains("qifit", ignoreCase = true)) {
-            _uiState.update { it.copy(isNotificationCenterOpen = false) }
-            openDeefitProApp()
+            setStatus("TERMINAL // Abriendo app origen: $title...")
         } else {
-            setStatus("BRIDGE // No se pudo abrir $appPackage directamente.")
+            setStatus("TERMINAL // No se pudo abrir $appPackage directamente.")
         }
     }
 
@@ -764,73 +933,130 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun startPulseMeasurement(useOpticalCamera: Boolean = false) {
-        if (_uiState.value.isPpgMeasuring) return
+    fun openPpgScannerModal() {
         haptic()
-        ppgJob?.cancel()
-        ppgJob = viewModelScope.launch {
-            val useCam = useOpticalCamera && hardware.hasCameraPermission()
+        _uiState.update {
+            it.copy(
+                isPpgScannerOpen = true,
+                ppgErrorMessage = null,
+                ppgProgress = 0f,
+                ppgRemainingSec = 16,
+                ppgFingerDetected = false,
+                ppgSignalQuality = 0f,
+                ppgWaveHistory = emptyList(),
+                ppgStatusMessage = "Coloca la yema del dedo cubriendo cámara trasera y flash",
+            )
+        }
+        if (hardware.hasCameraPermission()) {
+            startPulseMeasurement()
+        }
+    }
+
+    fun startPulseMeasurement() {
+        if (_uiState.value.isPpgMeasuring) return
+        if (!hardware.hasCameraPermission()) {
             _uiState.update {
                 it.copy(
-                    isPpgMeasuring = true,
-                    ppgProgress = 0f,
-                    ppgSourceLabel = if (useCam) "CÁMARA + FLASH" else "SENSORIAL",
-                ).withSyncedAutoMood()
+                    isPpgScannerOpen = true,
+                    ppgErrorMessage = "Se requiere permiso de cámara para leer pulso óptico PPG.",
+                )
             }
-            setStatus(
-                if (useCam) {
-                    "VITALS // Coloca el dedo sobre cámara y flash..."
-                } else {
-                    "VITALS // Escaneando pulso biométrico..."
+            return
+        }
+        haptic()
+        ppgJob?.cancel()
+        if (_uiState.value.isHardwareTorchOn) {
+            hardware.setHardwareTorch(false)
+            _uiState.update { it.copy(isHardwareTorchOn = false) }
+        }
+        _uiState.update {
+            it.copy(
+                isPpgScannerOpen = true,
+                isPpgMeasuring = true,
+                ppgProgress = 0f,
+                ppgRemainingSec = 16,
+                ppgFingerDetected = false,
+                ppgSignalQuality = 0f,
+                ppgWaveHistory = emptyList(),
+                ppgErrorMessage = null,
+                ppgStatusMessage = "Mantén el dedo cubriendo lente y flash (16s)...",
+                ppgSourceLabel = "CÁMARA + FLASH PPG",
+            ).withSyncedAutoMood()
+        }
+        setStatus("VITALS // Escáner PPG activo: coloca el dedo en cámara y flash (16s).")
+
+        ppgJob = viewModelScope.launch {
+            val result = ppgScanner.measurePulse(
+                durationMs = 16_000L,
+                onSample = { sample ->
+                    _uiState.update { state ->
+                        val nextWave = (state.ppgWaveHistory + sample.waveValue).takeLast(48)
+                        val msg = if (sample.fingerDetected) {
+                            "Señal roja detectada · No muevas el dedo (${sample.remainingSec}s)"
+                        } else {
+                            "Acerca la yema del dedo cubriendo lente y flash (${sample.remainingSec}s)"
+                        }
+                        state.copy(
+                            ppgProgress = sample.progress,
+                            ppgRemainingSec = sample.remainingSec,
+                            ppgFingerDetected = sample.fingerDetected,
+                            ppgSignalQuality = sample.signalQuality,
+                            ppgWaveHistory = nextWave,
+                            ppgStatusMessage = msg,
+                        )
+                    }
                 },
             )
-
-            if (useCam) {
-                if (_uiState.value.isHardwareTorchOn) {
-                    hardware.setHardwareTorch(false)
-                    _uiState.update { it.copy(isHardwareTorchOn = false) }
-                }
-                val result = ppgScanner.measurePulse(
-                    durationMs = 5000L,
-                    onProgress = { prog ->
-                        _uiState.update { it.copy(ppgProgress = prog) }
-                    },
-                )
-                val source = if (result.opticalSignalDetected) "ÓPTICO PPG" else "ESTIMACIÓN SENSORIAL"
+            // Ensure hardware torch off after camera release
+            hardware.setHardwareTorch(false)
+            if (result.opticalSignalDetected && result.bpm != null && result.spo2 != null) {
+                val timeNow = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                repo.savePpgResultSync(result.bpm, result.spo2, timeNow)
                 _uiState.update { state ->
                     state.copy(
                         isPpgMeasuring = false,
                         ppgProgress = 1f,
-                        ppgSourceLabel = source,
+                        ppgRemainingSec = 0,
+                        ppgSourceLabel = "ÓPTICO PPG ($timeNow)",
+                        ppgStatusMessage = "Lectura completada: ${result.bpm} BPM · ${result.spo2}% SpO2",
+                        ppgErrorMessage = null,
                         telemetry = state.telemetry.copy(
                             bpm = result.bpm,
                             spo2 = result.spo2,
+                            lastPpgTimeText = timeNow,
                         ),
                     ).withSyncedAutoMood()
                 }
-                setStatus("VITALS // $source: ${result.bpm} BPM · ${result.spo2}% SpO2.")
+                setStatus("VITALS // Óptico PPG: ${result.bpm} BPM · ${result.spo2}% SpO2.")
             } else {
-                for (step in 1..20) {
-                    delay(140L)
-                    _uiState.update { it.copy(ppgProgress = step / 20f) }
-                }
-                val motionFactor = (kotlin.math.abs(_uiState.value.telemetry.accelX) +
-                    kotlin.math.abs(_uiState.value.telemetry.accelY)).toInt().coerceIn(0, 18)
-                val measuredBpm = (66 + motionFactor + (System.currentTimeMillis() % 11).toInt()).coerceIn(60, 118)
-                val measuredSpo2 = (97 + (System.currentTimeMillis() % 3).toInt()).coerceIn(96, 100)
+                val err = result.errorReason ?: "No se pudo obtener lectura óptica válida."
                 _uiState.update { state ->
                     state.copy(
                         isPpgMeasuring = false,
-                        ppgProgress = 1f,
-                        ppgSourceLabel = "SENSORIAL",
-                        telemetry = state.telemetry.copy(
-                            bpm = measuredBpm,
-                            spo2 = measuredSpo2,
-                        ),
+                        ppgProgress = 0f,
+                        ppgErrorMessage = err,
+                        ppgStatusMessage = err,
                     ).withSyncedAutoMood()
                 }
-                setStatus("VITALS // Lectura completada: $measuredBpm BPM · $measuredSpo2% SpO2.")
+                setStatus("VITALS // $err")
             }
+        }
+    }
+
+    fun cancelPpgMeasurement(closeModal: Boolean = true, silent: Boolean = false) {
+        ppgJob?.cancel()
+        ppgJob = null
+        hardware.setHardwareTorch(false)
+        _uiState.update { state ->
+            state.copy(
+                isPpgMeasuring = false,
+                isPpgScannerOpen = if (closeModal) false else state.isPpgScannerOpen,
+                ppgProgress = 0f,
+                ppgRemainingSec = 16,
+            ).withSyncedAutoMood()
+        }
+        if (!silent) {
+            setStatus("VITALS // Escáner óptico PPG detenido.")
         }
     }
 
@@ -918,18 +1144,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         setStatus(if (ok) "INV // Ejecutando $appLabel..." else "INV // No se pudo abrir $appLabel.")
     }
 
-    fun openDeefitProApp() {
-        haptic()
-        val launched = hardware.openDeefitProApp()
-        setStatus(
-            if (launched != null) {
-                "BRIDGE // Abriendo $launched..."
-            } else {
-                "BRIDGE // Deefit Pro / QiFit no detectado en el dispositivo."
-            },
-        )
-    }
-
     fun openDialer() {
         haptic()
         hardware.openSystemAction(Intent.ACTION_DIAL)
@@ -977,7 +1191,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun openNotificationListenerSettings() {
         haptic()
         val ok = hardware.openNotificationListenerSettings()
-        setStatus(if (ok) "BRIDGE // Activa 'Pip-Boy Deefit Bridge' en acceso a notificaciones." else "BRIDGE // Ajustes no disponibles.")
+        setStatus(if (ok) "TERMINAL // Activa 'Pip-Boy Notificaciones' en acceso a avisos." else "TERMINAL // Ajustes no disponibles.")
     }
 
     // Gallery & Local SAF Files
@@ -2051,55 +2265,134 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         audioProgressJob = viewModelScope.launch {
             while (isActive) {
                 val pos = radioEngine.getCurrentPositionMs()
-                val dur = radioEngine.getDurationMs()
+                val engineDur = radioEngine.getDurationMs()
+                var nextTrackToPreload: LocalAudioTrack? = null
+                var nextTrackToCrossfade: LocalAudioTrack? = null
+
                 _uiState.update { state ->
                     if (!state.isLocalAudioMode || !state.isRadioPlaying) return@update state
+                    val dur = if (engineDur > 0L) engineDur else state.audioDurationMs
+                    if (dur > 1800L && !state.isCrossfading && radioEngine.isDeckPlaying()) {
+                        val requestedFadeMs = (state.settings.crossfadeDurationSec * 1000f)
+                            .roundToInt()
+                            .toLong()
+                            .coerceIn(500L, 10_000L)
+                        val effectiveFadeMs = minOf(
+                            requestedFadeMs,
+                            (dur * 0.45f).toLong().coerceAtLeast(500L),
+                        )
+                        val remaining = (dur - pos).coerceAtLeast(0L)
+                        val queue = getActiveMusicQueue(state)
+                        if (queue.isNotEmpty()) {
+                            val currentIdx = queue.indexOfFirst { it.id == state.activeLocalTrackId }
+                            val candidate = if (currentIdx < 0) queue.first() else queue[(currentIdx + 1) % queue.size]
+                            if (remaining <= effectiveFadeMs + 2800L &&
+                                remaining > effectiveFadeMs + 200L &&
+                                !radioEngine.hasPreloadedTrack(candidate.id)
+                            ) {
+                                nextTrackToPreload = candidate
+                            }
+                            if (remaining in 80L..effectiveFadeMs &&
+                                autoCrossfadeTriggeredForTrackId != state.activeLocalTrackId
+                            ) {
+                                autoCrossfadeTriggeredForTrackId = state.activeLocalTrackId
+                                nextTrackToCrossfade = candidate
+                            }
+                        }
+                    }
                     state.copy(
                         audioPositionMs = pos,
-                        audioDurationMs = if (dur > 0L) dur else state.audioDurationMs,
+                        audioDurationMs = dur,
                     )
                 }
-                delay(400L)
+
+                nextTrackToPreload?.let { preloadTarget ->
+                    radioEngine.preloadNextTrack(
+                        context = getApplication(),
+                        trackId = preloadTarget.id,
+                        uriString = preloadTarget.uriString,
+                    )
+                }
+                nextTrackToCrossfade?.let { nextTarget ->
+                    playLocalTrack(nextTarget, isAutoCrossfade = true)
+                }
+                delay(250L)
             }
         }
     }
 
-    fun playLocalTrack(track: LocalAudioTrack) {
-        haptic()
+    fun playLocalTrack(track: LocalAudioTrack, isAutoCrossfade: Boolean = false) {
+        if (!isAutoCrossfade) haptic()
         audioProgressJob?.cancel()
-        val ok = radioEngine.playLocalAudio(
-            context = getApplication(),
-            uriString = track.uriString,
-            initialVolume = _uiState.value.radioVolume,
-            onPreparedDuration = { dur ->
-                _uiState.update {
-                    it.copy(
-                        audioDurationMs = if (dur > 0L) dur else track.durationMs,
-                        audioPositionMs = 0L,
-                    )
-                }
-            },
-            onCompletion = {
-                viewModelScope.launch(Dispatchers.Main) {
-                    playNextTrack(autoAdvance = true)
-                }
-            },
-        )
+        autoCrossfadeTriggeredForTrackId = null
+
+        val currentState = _uiState.value
+        val shouldCrossfade = if (isAutoCrossfade) {
+            true
+        } else {
+            currentState.settings.crossfadeOnManualChange &&
+                currentState.isLocalAudioMode &&
+                currentState.isRadioPlaying
+        }
+        val fadeMs = (currentState.settings.crossfadeDurationSec * 1000f)
+            .roundToInt()
+            .toLong()
+            .coerceIn(500L, 10_000L)
+
         _uiState.update {
             it.copy(
                 activeLocalTrackId = track.id,
                 isLocalAudioMode = true,
-                isRadioPlaying = ok,
+                isRadioPlaying = true,
                 audioPositionMs = 0L,
                 audioDurationMs = track.durationMs,
             ).withSyncedAutoMood()
         }
-        if (ok) {
-            startAudioProgressPolling()
-            setStatus("RADIO // Reproduciendo: ${track.title}")
-        } else {
-            setStatus("RADIO // Error leyendo ${track.title}")
-        }
+
+        radioEngine.playLocalAudio(
+            context = getApplication(),
+            trackId = track.id,
+            uriString = track.uriString,
+            initialVolume = currentState.radioVolume,
+            crossfadeDurationMs = fadeMs,
+            enableCrossfade = shouldCrossfade,
+            exponentialCurve = currentState.settings.exponentialCrossfade,
+            onPreparedDuration = { dur ->
+                _uiState.update {
+                    if (it.activeLocalTrackId == track.id) {
+                        it.copy(
+                            audioDurationMs = if (dur > 0L) dur else track.durationMs,
+                            audioPositionMs = 0L,
+                        )
+                    } else {
+                        it
+                    }
+                }
+            },
+            onMixResult = { ok ->
+                if (_uiState.value.activeLocalTrackId != track.id) return@playLocalAudio
+                if (ok) {
+                    startAudioProgressPolling()
+                    setStatus(
+                        if (shouldCrossfade) {
+                            "RADIO // Mezcla DJ hacia ${track.title}"
+                        } else {
+                            "RADIO // Reproduciendo: ${track.title}"
+                        },
+                    )
+                } else {
+                    _uiState.update { it.copy(isRadioPlaying = false).withSyncedAutoMood() }
+                    setStatus("RADIO // Error leyendo ${track.title}")
+                }
+            },
+            onNaturalCompletion = {
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (_uiState.value.activeLocalTrackId == track.id && !_uiState.value.isCrossfading) {
+                        playNextTrack(autoAdvance = true)
+                    }
+                }
+            },
+        )
     }
 
     fun playNextTrack(autoAdvance: Boolean = false) {
@@ -2112,7 +2405,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         val currentIdx = queue.indexOfFirst { it.id == state.activeLocalTrackId }
         val nextTrack = if (currentIdx < 0) queue.first() else queue[(currentIdx + 1) % queue.size]
-        playLocalTrack(nextTrack)
+        playLocalTrack(nextTrack, isAutoCrossfade = autoAdvance)
     }
 
     fun playPreviousTrack() {
@@ -2120,19 +2413,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val queue = getActiveMusicQueue(state)
         if (queue.isEmpty()) return
-        if (state.isLocalAudioMode && state.isRadioPlaying && state.audioPositionMs > 3000L) {
+        if (state.isLocalAudioMode && state.isRadioPlaying && state.audioPositionMs > 3000L && !state.settings.crossfadeOnManualChange) {
             seekAudioTo(0L)
             return
         }
         val currentIdx = queue.indexOfFirst { it.id == state.activeLocalTrackId }
         val prevTrack = if (currentIdx <= 0) queue.last() else queue[currentIdx - 1]
-        playLocalTrack(prevTrack)
+        playLocalTrack(prevTrack, isAutoCrossfade = false)
     }
 
     fun seekAudioTo(positionMs: Long) {
         val state = _uiState.value
         if (!state.isLocalAudioMode) return
         val clamped = positionMs.coerceIn(0L, state.audioDurationMs.coerceAtLeast(1L))
+        val fadeMs = (state.settings.crossfadeDurationSec * 1000f).toLong().coerceIn(500L, 10_000L)
+        if (state.audioDurationMs - clamped > fadeMs + 1200L) {
+            autoCrossfadeTriggeredForTrackId = null
+        }
         radioEngine.seekTo(clamped)
         _uiState.update { it.copy(audioPositionMs = clamped) }
     }
@@ -2142,17 +2439,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         if (state.isRadioPlaying) {
             audioProgressJob?.cancel()
+            _uiState.update { it.copy(isRadioPlaying = false).withSyncedAutoMood() }
             if (state.isLocalAudioMode) {
-                radioEngine.pauseLocalAudio()
+                radioEngine.pauseLocalAudioSmooth()
             } else {
                 radioEngine.stop()
             }
-            _uiState.update { it.copy(isRadioPlaying = false).withSyncedAutoMood() }
-            setStatus("RADIO // Reproducción pausada.")
+            setStatus("RADIO // Reproducción pausada suavemente.")
             return
         }
         if (state.isLocalAudioMode) {
-            if (radioEngine.resumeLocalAudio()) {
+            if (radioEngine.resumeLocalAudioSmooth()) {
                 _uiState.update { it.copy(isRadioPlaying = true).withSyncedAutoMood() }
                 startAudioProgressPolling()
                 setStatus("RADIO // Reproducción reanudada.")
@@ -2175,6 +2472,29 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val clamped = vol.coerceIn(0f, 1f)
         _uiState.update { it.copy(radioVolume = clamped) }
         radioEngine.setVolume(clamped)
+    }
+
+    fun toggleCrossfadeOnManualChange() {
+        haptic()
+        val next = !_uiState.value.settings.crossfadeOnManualChange
+        updateSettings(_uiState.value.settings.copy(crossfadeOnManualChange = next))
+        setStatus(
+            if (next) "RADIO // Mezcla en cambio manual ACTIVADA." else "RADIO // Mezcla en cambio manual DESACTIVADA.",
+        )
+    }
+
+    fun toggleExponentialCrossfade() {
+        haptic()
+        val next = !_uiState.value.settings.exponentialCrossfade
+        updateSettings(_uiState.value.settings.copy(exponentialCrossfade = next))
+        setStatus(
+            if (next) "RADIO // Curva exponencial de igual potencia ACTIVADA." else "RADIO // Curva lineal ACTIVADA.",
+        )
+    }
+
+    fun updateCrossfadeDurationSec(seconds: Float) {
+        val rounded = ((seconds * 10f).roundToInt() / 10f).coerceIn(0.5f, 10.0f)
+        updateSettings(_uiState.value.settings.copy(crossfadeDurationSec = rounded))
     }
 
     // SYS calibration
@@ -2258,6 +2578,156 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun toggleAutoOptimize() {
+        haptic()
+        val next = !_uiState.value.settings.autoOptimizeEnabled
+        updateSettings(_uiState.value.settings.copy(autoOptimizeEnabled = next))
+        setStatus(
+            if (next) {
+                "SYS // Optimización automática ACTIVADA (pantalla apagada / batería <20%)."
+            } else {
+                "SYS // Optimización automática DESACTIVADA."
+            },
+        )
+    }
+
+    fun updateUserWeightKg(weightKg: Float) {
+        val clean = weightKg.roundToInt().coerceIn(35, 160).toFloat()
+        updateSettings(_uiState.value.settings.copy(userWeightKg = clean))
+    }
+
+    fun updateUserHeightCm(heightCm: Float) {
+        val clean = heightCm.roundToInt().coerceIn(130, 215).toFloat()
+        updateSettings(_uiState.value.settings.copy(userHeightCm = clean))
+    }
+
+    private fun maybeTriggerAutoOptimize(reason: String) {
+        val now = System.currentTimeMillis()
+        if ((now - lastAutoOptimizeMs) < 15 * 60_000L) return
+        if (_uiState.value.isOptimizing || _uiState.value.isCachingOfflineMap || _uiState.value.isPpgMeasuring) return
+        lastAutoOptimizeMs = now
+        runPhoneOptimization(isAuto = true, triggerReason = reason)
+    }
+
+    fun runPhoneOptimization(
+        isAuto: Boolean = false,
+        triggerReason: String = "MANUAL",
+    ) {
+        if (_uiState.value.isOptimizing) return
+        if (!isAuto) haptic()
+        optimizeJob?.cancel()
+        optimizeJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val snapshotState = _uiState.value
+            val beforeUsedBytes = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+
+            if (!isAuto) {
+                _uiState.update {
+                    it.copy(
+                        isOptimizing = true,
+                        optimizationScanLines = listOf("> INICIANDO ESCANEO DE MEMORIA Y PROCESOS..."),
+                    )
+                }
+                delay(150L)
+            } else {
+                _uiState.update { it.copy(isOptimizing = true) }
+            }
+
+            // Cancel stale background jobs without interrupting active music or map downloads
+            if (snapshotState.activeTab != MainTab.MAP) {
+                searchPlacesJob?.cancel()
+                poiJob?.cancel()
+            }
+
+            val freedCacheBytes = withContext(Dispatchers.IO) {
+                var cleared = 0L
+                // 1. Coil memory + disk image cache
+                runCatching {
+                    val loader = Coil.imageLoader(app)
+                    withContext(Dispatchers.Main) { loader.memoryCache?.clear() }
+                    loader.diskCache?.let { dc ->
+                        cleared += dc.size
+                        dc.clear()
+                    }
+                }
+                // 2. App temporary cacheDir (preserving filesDir, downloaded zones, preferences)
+                runCatching {
+                    cleared += deleteDirContentsKeepingRoot(app.cacheDir)
+                }
+                // 3. Stray non-zone map tiles >= z11 (keeps Venezuela z<=10 & all saved zones)
+                runCatching {
+                    cleared += OfflineMapHelper.cleanTemporaryUnpinnedTiles(app, snapshotState.downloadedZones)
+                }
+                cleared
+            }
+
+            if (!isAuto) {
+                _uiState.update {
+                    it.copy(
+                        optimizationScanLines = it.optimizationScanLines +
+                            "> LIMPIANDO CACHÉ TEMPORAL Y MEMORIA DE IMÁGENES...",
+                    )
+                }
+                delay(180L)
+            }
+
+            // Request JVM GC and re-measure
+            System.gc()
+            delay(80L)
+            val afterUsedBytes = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+            val ramFreedMb = (((beforeUsedBytes - afterUsedBytes).coerceAtLeast(0L) + freedCacheBytes) / (1024L * 1024L))
+                .coerceAtLeast(1L)
+            val cacheKb = (freedCacheBytes / 1024L).coerceAtLeast(0L)
+
+            val battery = hardware.readBattery()
+            val systemPowerSave = powerManager?.isPowerSaveMode == true
+            val lowPowerFx = systemPowerSave || (battery.percentage < 20 && !battery.isCharging)
+            val timeNow = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+
+            val resultLine = "RAM LIBERADA: $ramFreedMb MB · CACHÉ LIMPIA ($cacheKb KB) · ESTADO: ÓPTIMO"
+            val tileStats = withContext(Dispatchers.IO) { OfflineMapHelper.getCacheStats(app) }
+
+            _uiState.update { state ->
+                state.copy(
+                    isOptimizing = false,
+                    lowPowerFxDisabled = lowPowerFx,
+                    areAnimationsActive = isAppForeground && isScreenInteractive && !lowPowerFx,
+                    cachedOfflineTileCount = tileStats.first,
+                    cachedOfflineBytes = tileStats.second,
+                    logs = state.logs.take(25),
+                    optimizationScanLines = if (isAuto) {
+                        state.optimizationScanLines
+                    } else {
+                        listOf(
+                            "> ESCANEO COMPLETADO ($timeNow)",
+                            "> ZONAS OFFLINE Y APPS FIJADAS: PROTEGIDAS",
+                            "> $resultLine",
+                        )
+                    },
+                    optimizationResultLabel = resultLine,
+                    lastOptimizationTime = timeNow,
+                )
+            }
+            setStatus("OPT // [$triggerReason] $resultLine")
+        }
+    }
+
+    private fun deleteDirContentsKeepingRoot(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        var freed = 0L
+        dir.listFiles()?.forEach { child ->
+            freed += if (child.isDirectory) {
+                val sub = deleteDirContentsKeepingRoot(child)
+                child.delete()
+                sub
+            } else {
+                val len = child.length()
+                if (child.delete()) len else 0L
+            }
+        }
+        return freed
+    }
+
     fun factoryReset() {
         haptic()
         repo.saveFullscreenImmersiveSync(true)
@@ -2284,6 +2754,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         osrmRouteJob?.cancel()
         poiJob?.cancel()
         motoJob?.cancel()
+        optimizeJob?.cancel()
         radioEngine.stop()
         hardware.stopSensors()
         hardware.stopLocationUpdates()

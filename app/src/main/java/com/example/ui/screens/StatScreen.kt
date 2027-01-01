@@ -34,7 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Favorite
@@ -47,8 +47,8 @@ import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TwoWheeler
-import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,11 +99,11 @@ fun StatScreen(
     onCycleVaultBoy: () -> Unit,
     onSelectMood: (VaultMood) -> Unit,
     onToggleAutoMood: () -> Unit,
-    onStartPulseMeasure: (Boolean) -> Unit,
+    onOpenPpgScanner: () -> Unit,
     onAdjustSpecial: (String, Int) -> Unit,
     onTogglePerk: (String) -> Unit,
-    onOpenDeefitBridge: () -> Unit,
-    onOpenDeefitApp: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    onRunOptimize: () -> Unit,
     onLaunchApp: (String, String) -> Unit,
     onUnpinApp: (String) -> Unit,
     onManagePinnedApps: () -> Unit,
@@ -144,7 +144,8 @@ fun StatScreen(
                     onOpenNotificationSource = onOpenNotificationSource,
                     onDismissNotification = onDismissNotification,
                     onClearNotifications = onClearNotifications,
-                    onOpenDeefitBridge = onOpenDeefitBridge,
+                    onOpenNotificationAccess = onOpenNotificationAccess,
+                    onRunOptimize = onRunOptimize,
                     onTogglePhonePedometer = onTogglePhonePedometer,
                     onResetPhoneSteps = onResetPhoneSteps,
                     onOpenMotoMode = onOpenMotoMode,
@@ -152,9 +153,8 @@ fun StatScreen(
                 )
                 StatSubTab.VITALS -> StatVitalsContent(
                     state = state,
-                    onStartPulseMeasure = onStartPulseMeasure,
-                    onOpenDeefitBridge = onOpenDeefitBridge,
-                    onOpenDeefitApp = onOpenDeefitApp,
+                    onOpenPpgScanner = onOpenPpgScanner,
+                    onOpenNotificationAccess = onOpenNotificationAccess,
                     onPermissionsUpdated = onPermissionsUpdated,
                 )
                 StatSubTab.SPECIAL -> StatSpecialContent(
@@ -184,7 +184,8 @@ private fun StatStatusContent(
     onOpenNotificationSource: (String, String) -> Unit,
     onDismissNotification: (String) -> Unit,
     onClearNotifications: () -> Unit,
-    onOpenDeefitBridge: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    onRunOptimize: () -> Unit,
     onTogglePhonePedometer: () -> Unit,
     onResetPhoneSteps: () -> Unit,
     onOpenMotoMode: () -> Unit,
@@ -335,6 +336,7 @@ private fun StatStatusContent(
                 midColor = palette.mid,
                 glowStrength = palette.glowStrength,
                 onClick = onCycleVaultBoy,
+                animationsActive = state.areAnimationsActive,
             )
             Surface(
                 onClick = onCycleVaultBoy,
@@ -428,7 +430,7 @@ private fun StatStatusContent(
                 }
             }
             Text(
-                text = "${state.dateText} · :${state.secondsText}",
+                text = state.dateText,
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.mid,
                 modifier = Modifier.padding(top = 4.dp),
@@ -539,7 +541,7 @@ private fun StatStatusContent(
         }
     }
 
-    // 2. Quick Compact Notification Center (Phone + Deefit Pro)
+    // 2. Quick Compact Notification Center (Phone)
     PipPanelBox(highlighted = state.notifications.isNotEmpty()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -600,9 +602,9 @@ private fun StatStatusContent(
         }
         Spacer(Modifier.height(6.dp))
         if (state.notifications.isEmpty()) {
-            if (!state.isDeefitBridgeEnabled) {
+            if (!state.isNotificationAccessEnabled) {
                 Surface(
-                    onClick = onOpenDeefitBridge,
+                    onClick = onOpenNotificationAccess,
                     color = Color.Black,
                     contentColor = primary,
                     shape = RoundedCornerShape(6.dp),
@@ -614,7 +616,7 @@ private fun StatStatusContent(
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
-                            text = "ACTIVAR LECTURA DE NOTIFICACIONES Y DEEFIT PRO",
+                            text = "ACTIVAR LECTURA DE NOTIFICACIONES",
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -623,7 +625,7 @@ private fun StatStatusContent(
                 }
             } else {
                 Text(
-                    text = "SIN NOTIFICACIONES RECIENTES. DEEFIT PRO Y SISTEMA EN ESCUCHA.",
+                    text = "SIN NOTIFICACIONES RECIENTES DEL TELÉFONO.",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.mid,
                 )
@@ -641,7 +643,7 @@ private fun StatStatusContent(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = (if (notif.isDeefitSource) "[DEEFIT] " else "") + notif.title.uppercase(),
+                                text = notif.title.uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = primary,
                                 maxLines = 1,
@@ -776,80 +778,59 @@ private fun StatStatusContent(
         }
     }
 
-    // Real Dual Step Counters (Phone + Watch/Deefit Pro) + KCAL + Distance + Dual Batteries
-    val distKm = t.watchDistanceKm ?: (t.activeSteps * 0.00076f)
+    // 100% Phone Telemetry Card: Steps, Calories, Distance, Active Time & Battery + Quick Optimize
+    val distKm = t.calculatedDistanceKm(state.settings.userHeightCm)
     val distanceLabel = when {
-        t.watchDistanceKm == null && t.activeSteps == 0 -> "--"
-        state.settings.useMetricUnits -> if (distKm < 1.0f && distKm > 0f) {
+        t.phoneSteps == 0 -> "0 m"
+        state.settings.useMetricUnits -> if (distKm < 1.0f) {
             "${(distKm * 1000f).toInt()} m"
         } else {
             String.format(Locale.US, "%.2f km", distKm)
         }
         else -> String.format(Locale.US, "%.2f mi", distKm * 0.621371f)
     }
-    val caloriesKcalText = t.watchKcal?.toString()
-        ?: if (state.watchKcalText != "--") state.watchKcalText
-        else if (t.activeSteps > 0) "${(t.activeSteps * 0.04).toInt()}"
-        else "--"
-    val watchStepsDisplay = t.watchSteps?.toString() ?: state.watchStepsText
-    val watchBatDisplay = t.watchBatteryPct?.let { "$it%" } ?: state.watchBatteryText
-    val watchSleepDisplay = state.watchSleepText
+    val caloriesKcalText = "${t.calculatedCaloriesKcal(state.settings.userWeightKg)}"
+    val activeMinText = "${t.estimatedActiveMinutes} min"
 
     PipPanelBox(highlighted = true) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                .padding(8.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                    .padding(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(Icons.Filled.DirectionsWalk, contentDescription = null, tint = primary, modifier = Modifier.size(14.dp))
-                    Text("PASOS TELÉFONO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                    Icon(Icons.Filled.DirectionsWalk, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                    Text("PASOS HOY (TELÉFONO)", style = MaterialTheme.typography.labelSmall, color = palette.mid)
                 }
                 Text(
-                    text = "${t.phoneSteps}",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = primary,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.testTag("text_phone_steps"),
+                    text = "META: ${state.settings.stepGoal} · 00:00",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
                 )
-                PipProgressBar(progress = t.phoneSteps.toFloat() / state.settings.stepGoal.coerceAtLeast(1))
             }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                    .padding(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Filled.Watch, contentDescription = null, tint = primary, modifier = Modifier.size(14.dp))
-                    Text("PASOS RELOJ", style = MaterialTheme.typography.labelSmall, color = palette.mid)
-                }
-                Text(
-                    text = watchStepsDisplay,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = palette.bright,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.testTag("text_watch_steps"),
-                )
-                PipProgressBar(progress = (t.watchSteps ?: 0).toFloat() / state.settings.stepGoal.coerceAtLeast(1))
-            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "${t.phoneSteps}",
+                style = MaterialTheme.typography.headlineMedium,
+                color = primary,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.testTag("text_phone_steps"),
+            )
+            Spacer(Modifier.height(3.dp))
+            PipProgressBar(progress = t.phoneSteps.toFloat() / state.settings.stepGoal.coerceAtLeast(1))
         }
 
         Spacer(Modifier.height(6.dp))
 
-        // Explicit Phone Pedometer On/Off Switch + Zero Phone Steps (separate from watch steps)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -880,11 +861,7 @@ private fun StatStatusContent(
                     Icon(Icons.Filled.DirectionsWalk, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = if (state.settings.phonePedometerEnabled) {
-                            "PODÓMETRO TLF: ON"
-                        } else {
-                            "PODÓMETRO TLF: OFF"
-                        },
+                        text = if (state.settings.phonePedometerEnabled) "PODÓMETRO: ON" else "PODÓMETRO: OFF",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -945,6 +922,7 @@ private fun StatStatusContent(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("text_phone_kcal"),
                     )
                 }
             }
@@ -967,6 +945,7 @@ private fun StatStatusContent(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("text_phone_distance"),
                     )
                 }
             }
@@ -979,17 +958,17 @@ private fun StatStatusContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(Icons.Filled.Bedtime, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                Icon(Icons.Filled.Timer, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
                 Column {
-                    Text("SUEÑO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                    Text("ACTIVO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
                     Text(
-                        text = watchSleepDisplay,
+                        text = activeMinText,
                         style = MaterialTheme.typography.titleSmall,
                         color = palette.bright,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("text_watch_sleep"),
+                        modifier = Modifier.testTag("text_phone_active_min"),
                     )
                 }
             }
@@ -1000,8 +979,9 @@ private fun StatStatusContent(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1.25f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1013,24 +993,38 @@ private fun StatStatusContent(
                         color = primary,
                     )
                 }
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 PipProgressBar(progress = t.batteryPct / 100f)
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Filled.Watch, contentDescription = null, tint = palette.mid, modifier = Modifier.size(13.dp))
-                    Text(
-                        text = "BAT. RELOJ $watchBatDisplay",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.bright,
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                PipProgressBar(progress = (t.watchBatteryPct ?: 0) / 100f)
+
+            Button(
+                onClick = onRunOptimize,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .weight(0.95f)
+                    .height(48.dp)
+                    .testTag("btn_stat_quick_optimize"),
+            ) {
+                Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (state.isOptimizing) "OPTIMIZ..." else "OPTIMIZAR",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                )
             }
+        }
+
+        state.optimizationResultLabel?.let { summary ->
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.bright,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 
@@ -1067,9 +1061,8 @@ private fun StatStatusContent(
 @Composable
 private fun StatVitalsContent(
     state: PipUiState,
-    onStartPulseMeasure: (Boolean) -> Unit,
-    onOpenDeefitBridge: () -> Unit,
-    onOpenDeefitApp: () -> Unit,
+    onOpenPpgScanner: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
     onPermissionsUpdated: () -> Unit,
 ) {
     val palette = LocalPipPalette.current
@@ -1085,20 +1078,24 @@ private fun StatVitalsContent(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         onPermissionsUpdated()
-        onStartPulseMeasure(granted)
+        if (granted) onOpenPpgScanner()
     }
 
-    val ecgTransition = rememberInfiniteTransition(label = "ecg")
-    val ecgDurationMs = (60_000 / (t.bpm ?: 72).coerceIn(45, 140)).coerceAtLeast(450)
-    val ecgOffset by ecgTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = ecgDurationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ecg_offset",
-    )
+    val ecgOffset: Float = if (state.areAnimationsActive) {
+        val ecgTransition = rememberInfiniteTransition(label = "ecg")
+        val ecgDurationMs = (60_000 / (t.bpm ?: 72).coerceIn(45, 140)).coerceAtLeast(450)
+        ecgTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = ecgDurationMs, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "ecg_offset",
+        ).value
+    } else {
+        0f
+    }
 
     PipPanelBox(highlighted = true) {
         Row(
@@ -1111,7 +1108,7 @@ private fun StatVitalsContent(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(Icons.Filled.Favorite, contentDescription = "Monitor ECG", modifier = Modifier.size(18.dp))
-                Text("MONITOR CARDÍACO ECG // PPG", style = MaterialTheme.typography.titleSmall, color = primary)
+                Text("MONITOR CARDÍACO PPG // CÁMARA", style = MaterialTheme.typography.titleSmall, color = primary)
             }
             Text("${t.bpm?.toString() ?: "--"} BPM", style = MaterialTheme.typography.titleSmall, color = palette.bright)
         }
@@ -1156,53 +1153,31 @@ private fun StatVitalsContent(
 
         Spacer(Modifier.height(10.dp))
 
-        if (state.isPpgMeasuring) {
-            Text(
-                text = "ESCANEANDO (${state.ppgSourceLabel})... ${(state.ppgProgress * 100).toInt()}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.bright,
-            )
-            Spacer(Modifier.height(4.dp))
-            PipProgressBar(progress = state.ppgProgress, heightDp = 10)
-        } else {
-            val spo2Label = t.spo2?.let { "$it%" } ?: "--%"
-            val bpLabel = if (t.systolic != null && t.diastolic != null) "${t.systolic}/${t.diastolic} mmHg" else "--/-- mmHg"
-            Text(
-                text = "ÚLTIMA FUENTE: ${state.ppgSourceLabel} · SpO2: $spo2Label · PRESIÓN: $bpLabel",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mid,
-            )
-            Spacer(Modifier.height(6.dp))
-            Button(
-                onClick = {
-                    if (state.hasCameraPermission) {
-                        onStartPulseMeasure(true)
-                    } else {
-                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("btn_measure_pulse_camera"),
-            ) {
-                Icon(Icons.Filled.Sensors, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("ESCANEO ÓPTICO (CÁMARA + FLASH)", style = MaterialTheme.typography.labelSmall)
-            }
-            Spacer(Modifier.height(6.dp))
-            Button(
-                onClick = { onStartPulseMeasure(false) },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.soft, contentColor = primary),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("btn_measure_pulse"),
-            ) {
-                Text("LECTURA RÁPIDA SENSORIAL", style = MaterialTheme.typography.labelSmall)
-            }
+        val spo2Label = t.spo2?.let { "$it%" } ?: "--%"
+        val lastTime = t.lastPpgTimeText?.let { " · $it" } ?: ""
+        Text(
+            text = "ÚLTIMA LECTURA: ${t.bpm ?: "--"} BPM · SpO2 $spo2Label$lastTime · Estimación óptica de referencia",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mid,
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                if (state.hasCameraPermission) {
+                    onOpenPpgScanner()
+                } else {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_measure_pulse_camera"),
+        ) {
+            Icon(Icons.Filled.Sensors, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("MEDIR BPM / SpO2 (CÁMARA + FLASH)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
         }
     }
 
@@ -1226,52 +1201,32 @@ private fun StatVitalsContent(
         )
     }
 
-    PipPanelBox(highlighted = state.isDeefitBridgeEnabled) {
-        Text("PUENTE DEEFIT PRO / QIFIT & PODÓMETRO", style = MaterialTheme.typography.titleSmall, color = primary)
+    PipPanelBox(highlighted = state.isNotificationAccessEnabled) {
+        Text("SENSORES NATIVOS & NOTIFICACIONES DEL TELÉFONO", style = MaterialTheme.typography.titleSmall, color = primary)
         Spacer(Modifier.height(4.dp))
         Text(
-            text = if (state.isDeefitBridgeEnabled) {
-                "BRIDGE: ACTIVO · NOTIF: ${state.hudNotificationCount}" + (state.deefitLastSyncTime?.let { " · $it" } ?: "")
-            } else {
-                "BRIDGE: INACTIVO (Concede acceso a notificaciones para leer Deefit Pro / QiFit)"
-            },
+            text = "PODÓMETRO DIARIO: ${t.phoneSteps} pasos · ${t.calculatedCaloriesKcal(state.settings.userWeightKg)} kcal · ${"%.2f".format(t.calculatedDistanceKm(state.settings.userHeightCm))} km\n" +
+                if (state.isNotificationAccessEnabled) {
+                    "BARRA SUPERIOR DE AVISOS: ACTIVA (${state.activeStatusNotificationCount} activas)"
+                } else {
+                    "BARRA SUPERIOR DE AVISOS: DESACTIVADA (Concede permiso para ver avisos del teléfono)"
+                },
             style = MaterialTheme.typography.labelSmall,
             color = palette.bright,
         )
-        Text(
-            text = "MSG: ${state.deefitLastMessage}\nRELOJ: ${state.watchStepsText} pasos · ${state.watchKcalText} kcal · ${state.watchHeartRateText} BPM · SpO2 ${state.watchSpo2Text}% · SUEÑO ${state.watchSleepText} · BAT ${state.watchBatteryText}",
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.mid,
-        )
         Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Button(
+            onClick = onOpenNotificationAccess,
+            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_notification_access"),
         ) {
-            Button(
-                onClick = onOpenDeefitBridge,
-                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("btn_deefit_bridge"),
-            ) {
-                Text(
-                    text = if (state.isDeefitBridgeEnabled) "ACCESO NOTIF." else "ACTIVAR PUENTE",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-            Button(
-                onClick = onOpenDeefitApp,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.soft, contentColor = primary),
-                border = BorderStroke(1.dp, primary),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("btn_open_deefit_app"),
-            ) {
-                Text("ABRIR DEEFIT PRO", style = MaterialTheme.typography.labelSmall)
-            }
+            Text(
+                text = if (state.isNotificationAccessEnabled) "GESTIONAR ACCESO A NOTIFICACIONES" else "ACTIVAR LECTURA DE NOTIFICACIONES",
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
 
         if (!state.hasActivityRecognitionPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

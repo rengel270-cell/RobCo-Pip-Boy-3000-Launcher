@@ -1,14 +1,21 @@
 package com.example
 
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -41,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.MainTab
@@ -53,6 +62,7 @@ import com.example.ui.components.PipGalleryModal
 import com.example.ui.components.PipHeaderBar
 import com.example.ui.components.PipMainNavTabs
 import com.example.ui.components.PipNotificationCenterDialog
+import com.example.ui.components.PipPpgScannerDialog
 import com.example.ui.components.PipScreenFlashlightOverlay
 import com.example.ui.components.PipStatusBanner
 import com.example.ui.components.PipTerminalStatusBar
@@ -71,6 +81,25 @@ class MainActivity : ComponentActivity() {
         ViewModelProvider(this)[LauncherViewModel::class.java]
     }
 
+    private val systemEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> launcherViewModel.onScreenOff()
+                Intent.ACTION_SCREEN_ON -> launcherViewModel.onScreenOn()
+                Intent.ACTION_TIME_TICK,
+                Intent.ACTION_BATTERY_LOW -> launcherViewModel.onTimeTick()
+            }
+        }
+    }
+
+    private val lifecycleObserver = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_START -> launcherViewModel.onAppForeground()
+            Lifecycle.Event.ON_STOP -> launcherViewModel.onAppBackground()
+            else -> Unit
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -78,6 +107,19 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
         applyImmersiveMode(launcherViewModel.isFullscreenImmersiveEnabled())
+        lifecycle.addObserver(lifecycleObserver)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_BATTERY_LOW)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            systemEventReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         setContent {
             val viewModel = launcherViewModel
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -144,6 +186,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        lifecycle.removeObserver(lifecycleObserver)
+        runCatching { unregisterReceiver(systemEventReceiver) }
+        super.onDestroy()
+    }
+
     private fun applyImmersiveMode(fullscreenEnabled: Boolean) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
@@ -178,9 +226,17 @@ fun PipBoyLauncherApp(
     state: PipUiState,
     viewModel: LauncherViewModel,
 ) {
+    val ppgCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshPermissionFlags()
+        if (granted) viewModel.startPulseMeasurement()
+    }
+
     // Launcher root BackHandler stays enabled so Back never kills/restarts the activity or interrupts Radio/Map
     BackHandler(enabled = true) {
         when {
+            state.isPpgScannerOpen -> viewModel.cancelPpgMeasurement(closeModal = true)
             state.isMotoModeActive -> viewModel.closeMotoMode()
             state.isNotificationCenterOpen -> viewModel.closeNotificationCenter()
             state.selectedGalleryItem != null -> viewModel.closeGalleryModal()
@@ -210,7 +266,7 @@ fun PipBoyLauncherApp(
                 timeCompact = "${state.hoursText}:${state.minutesText}",
                 activeNotifications = state.activeStatusNotifications,
                 totalNotificationCount = state.activeStatusNotificationCount,
-                isDeefitBridgeEnabled = state.isDeefitBridgeEnabled,
+                isNotificationAccessEnabled = state.isNotificationAccessEnabled,
                 isBluetoothEnabled = state.isBluetoothEnabled,
                 networkType = state.terminalNetworkType,
                 batteryPct = state.telemetry.batteryPct,
@@ -240,9 +296,11 @@ fun PipBoyLauncherApp(
                         notificationCount = state.notifications.size.coerceAtLeast(state.hudNotificationCount),
                         isTorchOn = state.isHardwareTorchOn || state.isScreenTorchActive,
                         isNightMode = state.settings.nightModeEnabled,
+                        isOptimizing = state.isOptimizing,
                         onToggleTorch = viewModel::toggleTorch,
                         onToggleNightMode = viewModel::toggleNightMode,
                         onOpenNotifications = viewModel::openNotificationCenter,
+                        onOptimizePhone = { viewModel.runPhoneOptimization() },
                         weatherTempC = state.telemetry.weatherTempC,
                     )
 
@@ -252,11 +310,7 @@ fun PipBoyLauncherApp(
                 )
 
                 PipStatusBanner(
-                    text = if (state.isDeefitBridgeEnabled && state.deefitLastMessage != "ESPERANDO DEEFIT PRO...") {
-                        "WATCH // ${state.deefitLastMessage}"
-                    } else {
-                        state.statusBanner
-                    },
+                    text = state.statusBanner,
                 )
 
                 AnimatedContent(
@@ -277,11 +331,11 @@ fun PipBoyLauncherApp(
                             onCycleVaultBoy = viewModel::cycleVaultMood,
                             onSelectMood = viewModel::selectVaultMood,
                             onToggleAutoMood = viewModel::toggleAutoMood,
-                            onStartPulseMeasure = viewModel::startPulseMeasurement,
+                            onOpenPpgScanner = viewModel::openPpgScannerModal,
                             onAdjustSpecial = viewModel::adjustSpecial,
                             onTogglePerk = viewModel::togglePerk,
-                            onOpenDeefitBridge = viewModel::openNotificationListenerSettings,
-                            onOpenDeefitApp = viewModel::openDeefitProApp,
+                            onOpenNotificationAccess = viewModel::openNotificationListenerSettings,
+                            onRunOptimize = { viewModel.runPhoneOptimization() },
                             onLaunchApp = viewModel::launchApp,
                             onUnpinApp = viewModel::togglePinApp,
                             onManagePinnedApps = viewModel::navigateToAppDrawer,
@@ -378,12 +432,15 @@ fun PipBoyLauncherApp(
                             onAddLocalTracks = viewModel::addLocalAudioTracks,
                             onToggleFolder = viewModel::toggleMusicFolder,
                             onSelectAllFolders = viewModel::selectAllMusicFolders,
-                            onPlayLocalTrack = viewModel::playLocalTrack,
+                            onPlayLocalTrack = { track -> viewModel.playLocalTrack(track) },
                             onPreviousTrack = viewModel::playPreviousTrack,
                             onNextTrack = { viewModel.playNextTrack(autoAdvance = false) },
                             onSeekAudio = viewModel::seekAudioTo,
                             onTogglePlayback = viewModel::toggleRadioPlayback,
                             onVolumeChange = viewModel::updateRadioVolume,
+                            onToggleManualCrossfade = viewModel::toggleCrossfadeOnManualChange,
+                            onToggleExponentialCrossfade = viewModel::toggleExponentialCrossfade,
+                            onCrossfadeDurationChange = viewModel::updateCrossfadeDurationSec,
                             onPermissionsUpdated = viewModel::refreshPermissionFlags,
                         )
                         MainTab.SYS -> SysScreen(
@@ -399,8 +456,12 @@ fun PipBoyLauncherApp(
                             onToggleNightMode = viewModel::toggleNightMode,
                             onToggleAmoledSleepGuard = viewModel::toggleAmoledSleepGuard,
                             onToggleFullscreenImmersive = viewModel::toggleFullscreenImmersive,
+                            onToggleAutoOptimize = viewModel::toggleAutoOptimize,
+                            onWeightChange = viewModel::updateUserWeightKg,
+                            onHeightChange = viewModel::updateUserHeightCm,
+                            onRunOptimize = { viewModel.runPhoneOptimization() },
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,
-                            onOpenDeefitBridge = viewModel::openNotificationListenerSettings,
+                            onOpenNotificationAccess = viewModel::openNotificationListenerSettings,
                             onFactoryReset = viewModel::factoryReset,
                         )
                     }
@@ -411,6 +472,7 @@ fun PipBoyLauncherApp(
                 scanlineOpacity = state.settings.scanlineOpacity,
                 flickerEnabled = state.settings.crtFlickerEnabled && !state.settings.nightModeEnabled,
                 phosphorColor = primary,
+                animationsActive = state.areAnimationsActive,
                 modifier = Modifier.fillMaxSize(),
             )
             }
@@ -431,10 +493,23 @@ fun PipBoyLauncherApp(
         PipScreenFlashlightOverlay(onDismiss = viewModel::dismissScreenTorch)
     }
 
+    if (state.isPpgScannerOpen) {
+        PipPpgScannerDialog(
+            state = state,
+            onStartMeasure = viewModel::startPulseMeasurement,
+            onRequestCameraPermission = {
+                ppgCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            },
+            onCancelAndClose = {
+                viewModel.cancelPpgMeasurement(closeModal = true)
+            },
+        )
+    }
+
     if (state.isNotificationCenterOpen) {
         PipNotificationCenterDialog(
             notifications = state.notifications,
-            isDeefitBridgeEnabled = state.isDeefitBridgeEnabled,
+            isNotificationAccessEnabled = state.isNotificationAccessEnabled,
             onOpenSourceApp = viewModel::openNotificationSourceApp,
             onDismissNotification = viewModel::dismissNotification,
             onClearAll = viewModel::clearAllNotifications,

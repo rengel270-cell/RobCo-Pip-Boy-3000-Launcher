@@ -60,26 +60,34 @@ fun CrtOverlay(
     flickerEnabled: Boolean,
     phosphorColor: Color,
     modifier: Modifier = Modifier,
+    animationsActive: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "crt_overlay")
-    val sweepProgress by transition.animateFloat(
-        initialValue = -0.15f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "crt_sweep",
-    )
-    val flickerAlpha by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (flickerEnabled) 0.045f else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "crt_flicker",
-    )
+    val sweepProgress: Float
+    val flickerAlpha: Float
+    if (animationsActive) {
+        val transition = rememberInfiniteTransition(label = "crt_overlay")
+        sweepProgress = transition.animateFloat(
+            initialValue = -0.15f,
+            targetValue = 1.15f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "crt_sweep",
+        ).value
+        flickerAlpha = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = if (flickerEnabled) 0.045f else 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "crt_flicker",
+        ).value
+    } else {
+        sweepProgress = -1f
+        flickerAlpha = 0f
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         if (scanlineOpacity > 0.01f) {
@@ -97,21 +105,23 @@ fun CrtOverlay(
             }
         }
 
-        val sweepHeight = size.height * 0.09f
-        val sweepY = sweepProgress * size.height
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.Transparent,
-                    phosphorColor.copy(alpha = 0.09f),
-                    Color.Transparent,
+        if (sweepProgress in 0f..1f) {
+            val sweepHeight = size.height * 0.09f
+            val sweepY = sweepProgress * size.height
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        phosphorColor.copy(alpha = 0.09f),
+                        Color.Transparent,
+                    ),
+                    startY = sweepY - sweepHeight / 2f,
+                    endY = sweepY + sweepHeight / 2f,
                 ),
-                startY = sweepY - sweepHeight / 2f,
-                endY = sweepY + sweepHeight / 2f,
-            ),
-            topLeft = Offset(0f, sweepY - sweepHeight / 2f),
-            size = Size(size.width, sweepHeight),
-        )
+                topLeft = Offset(0f, sweepY - sweepHeight / 2f),
+                size = Size(size.width, sweepHeight),
+            )
+        }
 
         if (flickerEnabled && flickerAlpha > 0f) {
             drawRect(color = Color.Black.copy(alpha = flickerAlpha))
@@ -127,35 +137,45 @@ fun VaultBoyCanvas(
     glowStrength: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    animationsActive: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "vault_boy_loop")
-    val fastPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 760, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "vb_fast_phase",
-    )
-    val slowPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "vb_slow_phase",
-    )
-    val pulseUnit by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "vb_pulse_unit",
-    )
+    val fastPhase: Float
+    val slowPhase: Float
+    val pulseUnit: Float
+    if (animationsActive) {
+        val transition = rememberInfiniteTransition(label = "vault_boy_loop")
+        fastPhase = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 760, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "vb_fast_phase",
+        ).value
+        slowPhase = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "vb_slow_phase",
+        ).value
+        pulseUnit = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "vb_pulse_unit",
+        ).value
+    } else {
+        fastPhase = 0f
+        slowPhase = 0f
+        pulseUnit = 0f
+    }
 
     val springSpec = spring<Float>(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
     val targetTiltBase by animateFloatAsState(

@@ -82,6 +82,7 @@ import com.example.data.LocalFileEntry
 import com.example.data.PipUiState
 import com.example.ui.components.PipPanelBox
 import com.example.ui.components.PipSubTabRow
+import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.LocalPipPalette
 import java.util.Locale
 
@@ -565,7 +566,7 @@ private fun InvGalleryAndFilesContent(
                                 .weight(1f)
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF040704))
+                                .background(AmoledBlack)
                                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
                                 .clickable { onOpenItem(item) }
                                 .testTag("device_photo_${item.id}"),
@@ -609,7 +610,7 @@ private fun InvGalleryAndFilesContent(
         }
         Surface(
             onClick = { onOpenItem(item) },
-            color = Color(0xFF040704),
+            color = AmoledBlack,
             shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier

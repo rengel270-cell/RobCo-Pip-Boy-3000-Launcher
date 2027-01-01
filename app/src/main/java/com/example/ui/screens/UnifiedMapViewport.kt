@@ -115,6 +115,7 @@ import com.example.data.PoiCategory
 import com.example.data.RoutePoint
 import com.example.system.MapCacheLayer
 import com.example.system.OfflineMapHelper
+import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.LocalPipPalette
 import java.util.Collections
 import java.util.Locale
@@ -330,6 +331,7 @@ fun UnifiedSlippyMapViewport(
     onNavigateToPoi: ((Double, Double, String) -> Unit)? = null,
     onViewportBoundsChanged: ((Double, Double, Double, Double, Int) -> Unit)? = null,
     onTileSaved: (() -> Unit)? = null,
+    animationsActive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -383,25 +385,32 @@ fun UnifiedSlippyMapViewport(
         }
     }
 
-    val radarTransition = rememberInfiniteTransition(label = "unified_radar")
-    val sweepAngle by radarTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "unified_radar_sweep",
-    )
-    val poiPulse by radarTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "poi_pulse",
-    )
+    val sweepAngle: Float
+    val poiPulse: Float
+    if (animationsActive) {
+        val radarTransition = rememberInfiniteTransition(label = "unified_radar")
+        sweepAngle = radarTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "unified_radar_sweep",
+        ).value
+        poiPulse = radarTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "poi_pulse",
+        ).value
+    } else {
+        sweepAngle = 0f
+        poiPulse = 0f
+    }
 
     val glyphPainters: Map<PoiGlyphKind, VectorPainter> = PoiGlyphKind.entries.associateWith { kind ->
         rememberVectorPainter(image = vectorForGlyph(kind))
@@ -550,7 +559,7 @@ fun UnifiedSlippyMapViewport(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
-            .background(if (greenFilterOn) Color(0xFF040906) else Color(0xFF141B17))
+            .background(if (greenFilterOn) AmoledBlack else Color(0xFF141B17))
             .onSizeChanged { viewportSize = it },
     ) {
         Canvas(
@@ -827,7 +836,7 @@ fun UnifiedSlippyMapViewport(
 
                 // Compact circular dark terminal badge + colored/phosphor ring (~23-26dp)
                 drawCircle(
-                    color = Color(0xFF050B07).copy(alpha = 0.92f),
+                    color = AmoledBlack.copy(alpha = 0.92f),
                     radius = badgeRadius,
                     center = item.centerPx,
                 )
@@ -876,7 +885,7 @@ fun UnifiedSlippyMapViewport(
                     style = Stroke(width = 1.dp.toPx()),
                 )
                 drawRoundRect(
-                    color = Color(0xFF061009),
+                    color = AmoledBlack,
                     topLeft = topLeft,
                     size = Size(pillW, pillH),
                     cornerRadius = CornerRadius(12.dp.toPx()),
@@ -945,7 +954,7 @@ fun UnifiedSlippyMapViewport(
                 runCatching { Color(android.graphics.Color.parseColor(activePoi.category.colorHex)) }.getOrDefault(primary)
             }
             Surface(
-                color = Color(0xFF07120A).copy(alpha = 0.95f),
+                color = AmoledBlack.copy(alpha = 0.95f),
                 shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.5.dp, poiAccent),
                 modifier = Modifier
@@ -1030,7 +1039,7 @@ private fun DrawScope.drawGravestoneIcon(
         topLeft = Offset(center.x - sizePx * 0.44f, baseY),
         size = Size(sizePx * 0.88f, sizePx * 0.12f),
     )
-    val crossColor = Color(0xFF050B07)
+    val crossColor = AmoledBlack
     val cx = center.x
     val cy = center.y - sizePx * 0.04f
     drawLine(

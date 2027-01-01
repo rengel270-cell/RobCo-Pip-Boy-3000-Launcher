@@ -296,20 +296,20 @@ private fun DataLogsContent(state: PipUiState) {
     val palette = LocalPipPalette.current
     val primary = MaterialTheme.colorScheme.primary
 
-    PipPanelBox(highlighted = state.isDeefitBridgeEnabled) {
+    PipPanelBox(highlighted = state.isNotificationAccessEnabled) {
         val totalLogs = state.notifications.size + state.activeStatusNotifications.size
         Text(
-            text = "SEÑALES DEEFIT & NOTIFICACIONES ($totalLogs)",
+            text = "NOTIFICACIONES DEL TELÉFONO ($totalLogs)",
             style = MaterialTheme.typography.titleSmall,
             color = primary,
         )
         Spacer(Modifier.height(6.dp))
         if (state.notifications.isEmpty() && state.activeStatusNotifications.isEmpty()) {
             Text(
-                text = if (state.isDeefitBridgeEnabled) {
-                    "Puente activo. Esperando notificaciones de Deefit Pro o del sistema..."
+                text = if (state.isNotificationAccessEnabled) {
+                    "Servicio activo. Esperando notificaciones del teléfono..."
                 } else {
-                    "Activa 'Pip-Boy Deefit Bridge' en STAT > VITALS o SYS para recibir notificaciones."
+                    "Activa el acceso a notificaciones en STAT > VITALS o SYS para ver avisos del teléfono."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.mid,
@@ -317,7 +317,7 @@ private fun DataLogsContent(state: PipUiState) {
         } else {
             state.activeStatusNotifications.forEach { active ->
                 Text(
-                    text = "[ACTIVO] ${if (active.isDeefitSource) "[DEEFIT] " else ""}${active.title}",
+                    text = "[ACTIVO] ${active.title}",
                     style = MaterialTheme.typography.labelSmall,
                     color = primary,
                     modifier = Modifier.padding(vertical = 2.dp),
@@ -325,7 +325,7 @@ private fun DataLogsContent(state: PipUiState) {
             }
             state.notifications.forEach { notif ->
                 Text(
-                    text = "[${notif.time}] ${if (notif.isDeefitSource) "[DEEFIT] " else ""}${notif.title}: ${notif.text}",
+                    text = "[${notif.time}] ${notif.title}: ${notif.text}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.bright,
                     modifier = Modifier.padding(vertical = 2.dp),

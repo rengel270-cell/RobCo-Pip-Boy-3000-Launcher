@@ -19,7 +19,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,9 +39,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.PipUiState
 import com.example.ui.components.PipPanelBox
+import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.LocalPipPalette
 import com.example.ui.theme.PhosphorPreset
 
@@ -56,8 +61,12 @@ fun SysScreen(
     onToggleNightMode: () -> Unit,
     onToggleAmoledSleepGuard: () -> Unit,
     onToggleFullscreenImmersive: () -> Unit,
+    onToggleAutoOptimize: () -> Unit,
+    onWeightChange: (Float) -> Unit,
+    onHeightChange: (Float) -> Unit,
+    onRunOptimize: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
-    onOpenDeefitBridge: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
     onFactoryReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -71,6 +80,89 @@ fun SysScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Phone Optimization Module (Manual + Automatic)
+        PipPanelBox(highlighted = true) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Filled.CleaningServices, contentDescription = null, tint = primary, modifier = Modifier.size(18.dp))
+                    Text("OPTIMIZACIÓN DEL TELÉFONO", style = MaterialTheme.typography.titleSmall, color = primary)
+                }
+                state.lastOptimizationTime?.let {
+                    Text("ÚLT: $it", style = MaterialTheme.typography.labelSmall, color = palette.bright)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            Button(
+                onClick = onRunOptimize,
+                enabled = !state.isOptimizing,
+                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_sys_optimize"),
+            ) {
+                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (state.isOptimizing) "OPTIMIZANDO MEMORIA Y CACHÉ..." else "[ ⚡ OPTIMIZAR ]",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+
+            if (state.optimizationScanLines.isNotEmpty() || state.optimizationResultLabel != null) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                        .background(AmoledBlack, RoundedCornerShape(6.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    state.optimizationScanLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.bright,
+                        )
+                    }
+                    if (state.optimizationScanLines.isEmpty()) {
+                        state.optimizationResultLabel?.let { res ->
+                            Text(
+                                text = "> $res",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.bright,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            ToggleRow(
+                label = "OPTIMIZACIÓN AUTOMÁTICA (PANTALLA OFF / <20% BAT)",
+                checked = s.autoOptimizeEnabled,
+                onCheckedChange = onToggleAutoOptimize,
+                tag = "switch_auto_optimize",
+            )
+            if (state.lowPowerFxDisabled) {
+                Text(
+                    text = "MODO ULTRA-AHORRO ACTIVO: Animaciones CRT/Radar pausadas por batería o ahorro de energía.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
+            }
+        }
+
         PipPanelBox(highlighted = true) {
             Text("PALETA DE FÓSFORO AMOLED", style = MaterialTheme.typography.titleSmall, color = primary)
             Spacer(Modifier.height(8.dp))
@@ -79,7 +171,7 @@ fun SysScreen(
                     val selected = preset == s.preset
                     Surface(
                         onClick = { onSelectPreset(preset) },
-                        color = if (selected) preset.soft else Color(0xFF050805),
+                        color = if (selected) preset.soft else AmoledBlack,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, if (selected) preset.primary else MaterialTheme.colorScheme.outline),
                         modifier = Modifier
@@ -175,7 +267,28 @@ fun SysScreen(
         }
 
         PipPanelBox {
-            Text("INTEGRACIÓN ANDROID & PUENTE", style = MaterialTheme.typography.titleSmall, color = primary)
+            Text("CALIBRACIÓN CORPORAL (KCAL Y ZANCADA)", style = MaterialTheme.typography.titleSmall, color = primary)
+            Spacer(Modifier.height(8.dp))
+            SliderRow(
+                label = "PESO CORPORAL",
+                valueText = "${s.userWeightKg.toInt()} kg",
+                value = s.userWeightKg,
+                range = 35f..160f,
+                onValueChange = onWeightChange,
+                tag = "slider_user_weight",
+            )
+            SliderRow(
+                label = "ESTATURA",
+                valueText = "${s.userHeightCm.toInt()} cm",
+                value = s.userHeightCm,
+                range = 130f..215f,
+                onValueChange = onHeightChange,
+                tag = "slider_user_height",
+            )
+        }
+
+        PipPanelBox {
+            Text("INTEGRACIÓN ANDROID & NOTIFICACIONES", style = MaterialTheme.typography.titleSmall, color = primary)
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onOpenHomeLauncherSettings,
@@ -190,16 +303,16 @@ fun SysScreen(
             }
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
-                onClick = onOpenDeefitBridge,
+                onClick = onOpenNotificationAccess,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .testTag("btn_sys_deefit_bridge"),
+                    .testTag("btn_sys_notif_access"),
             ) {
                 Text(
-                    text = if (state.isDeefitBridgeEnabled) "PUENTE DEEFIT PRO: ACTIVO" else "ACTIVAR PUENTE DEEFIT PRO",
+                    text = if (state.isNotificationAccessEnabled) "ACCESO A NOTIFICACIONES: ACTIVO" else "ACTIVAR ACCESO A NOTIFICACIONES",
                     style = MaterialTheme.typography.labelMedium,
                 )
             }

@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
-import com.example.DeefitListenerService
+import com.example.PipNotificationService
 
 object NotificationAccessHelper {
     fun isEnabled(context: Context): Boolean {
@@ -15,7 +15,7 @@ object NotificationAccessHelper {
                 "enabled_notification_listeners",
             )
         }.getOrNull()
-        val expected = ComponentName(context, DeefitListenerService::class.java).flattenToString()
+        val expected = ComponentName(context, PipNotificationService::class.java).flattenToString()
         val matchedSecure = flat
             ?.split(":")
             ?.any { it.equals(expected, ignoreCase = true) || it.contains(context.packageName, ignoreCase = true) }

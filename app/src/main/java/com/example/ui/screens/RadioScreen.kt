@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -50,6 +51,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -62,6 +65,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -72,9 +76,12 @@ import com.example.data.LocalAudioTrack
 import com.example.data.PipUiState
 import com.example.data.RadioStation
 import com.example.ui.components.PipPanelBox
+import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.LocalPipPalette
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
@@ -92,6 +99,9 @@ fun RadioScreen(
     onSeekAudio: (Long) -> Unit,
     onTogglePlayback: () -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onToggleManualCrossfade: () -> Unit,
+    onToggleExponentialCrossfade: () -> Unit,
+    onCrossfadeDurationChange: (Float) -> Unit,
     onPermissionsUpdated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -127,16 +137,20 @@ fun RadioScreen(
         if (uris.isNotEmpty()) onAddLocalTracks(uris)
     }
 
-    val waveTransition = rememberInfiniteTransition(label = "radio_wave")
-    val phase by waveTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "radio_phase",
-    )
+    val phase: Float = if (state.areAnimationsActive && state.isRadioPlaying) {
+        val waveTransition = rememberInfiniteTransition(label = "radio_wave")
+        waveTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "radio_phase",
+        ).value
+    } else {
+        0f
+    }
 
     Column(
         modifier = modifier
@@ -186,8 +200,13 @@ fun RadioScreen(
             }
 
             if (state.isLocalAudioMode && activeTrack != null) {
+                val deckLabel = if (state.isCrossfading && state.incomingDeckLabel != null) {
+                    "${state.incomingDeckLabel} → ${state.activeDeckLabel} (CROSSFADE)"
+                } else {
+                    state.activeDeckLabel
+                }
                 Text(
-                    text = "${activeTrack.artist} · CARPETA: ${activeTrack.folderName}",
+                    text = "$deckLabel · ${activeTrack.artist} · ${activeTrack.folderName}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.mid,
                     maxLines = 1,
@@ -355,6 +374,251 @@ fun RadioScreen(
             }
         }
 
+        // DJ Dual-Deck Crossfade Console & Curve Visualizer
+        PipPanelBox(highlighted = state.isCrossfading) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = null,
+                        tint = primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "FUNDIDOR DJ · DECK A / B",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = primary,
+                    )
+                }
+                Text(
+                    text = when {
+                        state.isCrossfading -> "MEZCLA ${(state.crossfadeProgress * 100).toInt()}%"
+                        state.preloadedNextTrackTitle != null -> "PRECARGA OK"
+                        else -> state.activeDeckLabel
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.isCrossfading) palette.bright else palette.mid,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Real-time Phosphor Crossfade Curves Graph
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .testTag("canvas_crossfade_curves"),
+            ) {
+                val padX = 10.dp.toPx()
+                val padY = 10.dp.toPx()
+                val w = (size.width - padX * 2f).coerceAtLeast(1f)
+                val h = (size.height - padY * 2f).coerceAtLeast(1f)
+
+                drawRect(color = AmoledBlack)
+
+                // Subtle phosphor grid (midlines + 50% cross point)
+                val gridColor = primary.copy(alpha = 0.22f)
+                drawLine(gridColor, Offset(padX, padY + h * 0.5f), Offset(padX + w, padY + h * 0.5f), 1f)
+                drawLine(gridColor, Offset(padX + w * 0.5f, padY), Offset(padX + w * 0.5f, padY + h), 1f)
+
+                val outPath = Path()
+                val inPath = Path()
+                val steps = 64
+                val isExp = state.settings.exponentialCrossfade
+
+                for (i in 0..steps) {
+                    val t = i.toFloat() / steps
+                    val outGain = if (isExp) cos(t * PI * 0.5).toFloat() else (1f - t)
+                    val inGain = if (isExp) sin(t * PI * 0.5).toFloat() else t
+                    val x = padX + t * w
+                    val yOut = padY + (1f - outGain) * h
+                    val yIn = padY + (1f - inGain) * h
+                    if (i == 0) {
+                        outPath.moveTo(x, yOut)
+                        inPath.moveTo(x, yIn)
+                    } else {
+                        outPath.lineTo(x, yOut)
+                        inPath.lineTo(x, yIn)
+                    }
+                }
+
+                // Outgoing curve (dashed amber/dimmed green descent)
+                drawPath(
+                    path = outPath,
+                    color = primary.copy(alpha = if (state.isCrossfading) 0.75f else 0.50f),
+                    style = Stroke(
+                        width = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f),
+                    ),
+                )
+
+                // Incoming curve (solid bright phosphor ascent)
+                drawPath(
+                    path = inPath,
+                    color = primary,
+                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                )
+
+                // Real-time animated playhead + dual curve markers during active crossfade
+                if (state.isCrossfading) {
+                    val prog = state.crossfadeProgress.coerceIn(0f, 1f)
+                    val cursorX = padX + prog * w
+                    val outY = padY + (1f - state.outgoingDeckGain.coerceIn(0f, 1f)) * h
+                    val inY = padY + (1f - state.incomingDeckGain.coerceIn(0f, 1f)) * h
+
+                    drawRect(
+                        color = primary.copy(alpha = 0.08f),
+                        topLeft = Offset(padX, padY),
+                        size = Size((cursorX - padX).coerceAtLeast(0f), h),
+                    )
+                    drawLine(
+                        color = palette.bright,
+                        start = Offset(cursorX, padY),
+                        end = Offset(cursorX, padY + h),
+                        strokeWidth = 1.8.dp.toPx(),
+                    )
+                    drawCircle(
+                        color = palette.bright,
+                        radius = 5.dp.toPx(),
+                        center = Offset(cursorX, outY),
+                    )
+                    drawCircle(
+                        color = primary,
+                        radius = 6.dp.toPx(),
+                        center = Offset(cursorX, inY),
+                    )
+                    drawCircle(
+                        color = AmoledBlack,
+                        radius = 2.5.dp.toPx(),
+                        center = Offset(cursorX, inY),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val outPct = if (state.isCrossfading) (state.outgoingDeckGain * 100).toInt() else 100
+                val inPct = if (state.isCrossfading) (state.incomingDeckGain * 100).toInt() else 0
+                Text(
+                    text = "SALIENTE ↘ $outPct%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
+                Text(
+                    text = if (state.settings.exponentialCrossfade) "COS/SIN" else "LINEAL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.bright,
+                )
+                Text(
+                    text = "ENTRANTE ↗ $inPct%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = primary,
+                )
+            }
+
+            state.preloadedNextTrackTitle?.let { preloadedTitle ->
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "SIGUIENTE EN DECK LIBRE: ${preloadedTitle.uppercase()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.bright,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("DURACIÓN DE MEZCLA", style = MaterialTheme.typography.labelSmall, color = primary)
+                Text(
+                    text = String.format(Locale.US, "%.1fs", state.settings.crossfadeDurationSec),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.bright,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Slider(
+                value = state.settings.crossfadeDurationSec,
+                onValueChange = onCrossfadeDurationChange,
+                valueRange = 0.5f..10.0f,
+                colors = SliderDefaults.colors(
+                    thumbColor = primary,
+                    activeTrackColor = primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("slider_crossfade_duration"),
+            )
+
+            // Quick duration presets: CORTA (2s), MEDIA (5s), LARGA (10s)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val presets = listOf(
+                    Triple("CORTA (2s)", 2.0f, "chip_crossfade_short"),
+                    Triple("MEDIA (5s)", 5.0f, "chip_crossfade_medium"),
+                    Triple("LARGA (10s)", 10.0f, "chip_crossfade_long"),
+                )
+                presets.forEach { (label, secs, tag) ->
+                    val selected = abs(state.settings.crossfadeDurationSec - secs) < 0.15f
+                    Surface(
+                        onClick = { onCrossfadeDurationChange(secs) },
+                        color = if (selected) primary else AmoledBlack,
+                        contentColor = if (selected) Color.Black else primary,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, if (selected) primary else MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag(tag),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            CrossfadeToggleRow(
+                label = "MEZCLA EN CAMBIO MANUAL: ${if (state.settings.crossfadeOnManualChange) "ON" else "OFF"}",
+                checked = state.settings.crossfadeOnManualChange,
+                onToggle = onToggleManualCrossfade,
+                testTag = "switch_manual_crossfade",
+            )
+            CrossfadeToggleRow(
+                label = "VOLUMEN EXPONENCIAL: ${if (state.settings.exponentialCrossfade) "ON" else "OFF"}",
+                checked = state.settings.exponentialCrossfade,
+                onToggle = onToggleExponentialCrossfade,
+                testTag = "switch_exponential_crossfade",
+            )
+        }
+
         // Device Music Library & Folders Controls
         PipPanelBox {
             Text("BIBLIOTECA Y CARPETAS DE MÚSICA", style = MaterialTheme.typography.titleSmall, color = primary)
@@ -505,7 +769,7 @@ fun RadioScreen(
                 val selected = state.isLocalAudioMode && track.id == state.activeLocalTrackId
                 Surface(
                     onClick = { onPlayLocalTrack(track) },
-                    color = if (selected) palette.soft else Color(0xFF040704),
+                    color = if (selected) palette.soft else AmoledBlack,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, if (selected) primary else MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth(),
@@ -550,7 +814,7 @@ fun RadioScreen(
             val selected = !state.isLocalAudioMode && station.id == state.activeStationId
             Surface(
                 onClick = { onSelectStation(station) },
-                color = if (selected) palette.soft else Color(0xFF040704),
+                color = if (selected) palette.soft else AmoledBlack,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, if (selected) primary else MaterialTheme.colorScheme.outline),
                 modifier = Modifier
@@ -595,4 +859,44 @@ private fun formatAudioTime(ms: Long): String {
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
+
+@Composable
+private fun CrossfadeToggleRow(
+    label: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val palette = LocalPipPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (checked) primary else palette.mid,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = primary,
+                uncheckedThumbColor = primary,
+                uncheckedTrackColor = AmoledBlack,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+            ),
+            modifier = Modifier.testTag(testTag),
+        )
+    }
 }

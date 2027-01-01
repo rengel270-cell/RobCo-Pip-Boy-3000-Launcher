@@ -66,7 +66,7 @@ enum class VaultMood(
     FORTUNA_CHAPAS("FORTUNA / CHAPAS", "FORTUNA", R.drawable.vb_fortuna, "Suerte alta y recursos favorables."),
     TACTICO_BRUJULA("TÁCTICO / BRÚJULA", "TÁCTICO", R.drawable.vb_tactico, "Navegación GPS, radar y brújula."),
     DORMIR_REPOSO("DORMIR / REPOSO", "REPOSO", R.drawable.vb_dormir, "Modo reposo nocturno y calma."),
-    CARISMA_TRATO("CARISMA / TRATO", "CARISMA", R.drawable.vb_carisma, "Notificación o mensaje de Deefit Pro."),
+    CARISMA_TRATO("CARISMA / TRATO", "CARISMA", R.drawable.vb_carisma, "Comunicación activa o notificación entrante."),
     FESTEJO_NUKA("FESTEJO / NUKA", "NUKA", R.drawable.vb_festejo, "Hidratación o celebración de hito."),
     MEDICO("MÉDICO", "MÉDICO", R.drawable.vb_medico, "Monitorización vital ECG y cámara PPG."),
     FUERZA("FUERZA", "FUERZA", R.drawable.vb_fuerza, "Máxima vitalidad y potencia física."),
@@ -247,19 +247,20 @@ data class PipSettings(
     val amoledSleepGuardEnabled: Boolean = true,
     val fullscreenImmersiveEnabled: Boolean = true,
     val phonePedometerEnabled: Boolean = true,
+    val autoOptimizeEnabled: Boolean = true,
     val stepGoal: Int = 8000,
+    val userWeightKg: Float = 70f,
+    val userHeightCm: Float = 170f,
+    val crossfadeDurationSec: Float = 2.5f,
+    val crossfadeOnManualChange: Boolean = true,
+    val exponentialCrossfade: Boolean = true,
 )
 
 data class TelemetryState(
     val bpm: Int? = null,
     val spo2: Int? = null,
-    val systolic: Int? = null,
-    val diastolic: Int? = null,
+    val lastPpgTimeText: String? = null,
     val phoneSteps: Int = 0,
-    val watchSteps: Int? = null,
-    val watchKcal: Int? = null,
-    val watchDistanceKm: Float? = null,
-    val watchBatteryPct: Int? = null,
     val batteryPct: Int = 85,
     val batteryTempC: Float = 31.4f,
     val batteryVoltageMv: Int = 4120,
@@ -277,8 +278,14 @@ data class TelemetryState(
     val gpsAccuracyM: Float? = null,
     val speedKmh: Float = 0f,
 ) {
-    val activeSteps: Int
-        get() = maxOf(phoneSteps, watchSteps ?: 0)
+    fun calculatedCaloriesKcal(weightKg: Float): Int =
+        (phoneSteps * 0.04 * (weightKg.coerceIn(35f, 160f) / 70.0)).toInt()
+
+    fun calculatedDistanceKm(heightCm: Float): Float =
+        (phoneSteps * 0.00078 * (heightCm.coerceIn(130f, 215f) / 170.0)).toFloat()
+
+    val estimatedActiveMinutes: Int
+        get() = (phoneSteps / 100f).toInt()
 }
 
 data class PipUiState(
@@ -289,7 +296,7 @@ data class PipUiState(
     val mapSubTab: MapSubTab = MapSubTab.LOCAL,
     val vaultMood: VaultMood = VaultMood.NORMAL,
     val isAutoMoodEnabled: Boolean = true,
-    val lastDeefitAlertTimestampMs: Long = 0L,
+    val lastNotificationAlertTimestampMs: Long = 0L,
     val lastTreatmentTimestampMs: Long = 0L,
     val lastHydrateTimestampMs: Long = 0L,
     val hoursText: String = "12",
@@ -301,9 +308,22 @@ data class PipUiState(
     val statusBanner: String = "SYS // Launcher Pip-Boy 3000 AMOLED listo.",
     val isHardwareTorchOn: Boolean = false,
     val isScreenTorchActive: Boolean = false,
+    val isPpgScannerOpen: Boolean = false,
     val isPpgMeasuring: Boolean = false,
     val ppgProgress: Float = 0f,
-    val ppgSourceLabel: String = "SENSORIAL",
+    val ppgRemainingSec: Int = 16,
+    val ppgFingerDetected: Boolean = false,
+    val ppgSignalQuality: Float = 0f,
+    val ppgWaveHistory: List<Float> = emptyList(),
+    val ppgStatusMessage: String = "Coloca la yema del dedo cubriendo cámara trasera y flash",
+    val ppgErrorMessage: String? = null,
+    val ppgSourceLabel: String = "ÓPTICO PPG",
+    val areAnimationsActive: Boolean = true,
+    val lowPowerFxDisabled: Boolean = false,
+    val isOptimizing: Boolean = false,
+    val optimizationScanLines: List<String> = emptyList(),
+    val optimizationResultLabel: String? = null,
+    val lastOptimizationTime: String? = null,
     val settings: PipSettings = PipSettings(),
     val telemetry: TelemetryState = TelemetryState(),
     val specialAttrs: List<SpecialAttr> = defaultSpecialAttrs(),
@@ -372,17 +392,9 @@ data class PipUiState(
     val hasLocationPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val hasActivityRecognitionPermission: Boolean = false,
-    val isDeefitBridgeEnabled: Boolean = false,
-    val deefitLastSyncTime: String? = null,
-    val deefitLastMessage: String = "ESPERANDO DEEFIT PRO...",
+    val isNotificationAccessEnabled: Boolean = false,
     val hudNotificationCount: Int = 0,
     val isNotificationCenterOpen: Boolean = false,
-    val watchStepsText: String = "--",
-    val watchKcalText: String = "--",
-    val watchHeartRateText: String = "--",
-    val watchSpo2Text: String = "--",
-    val watchBatteryText: String = "--",
-    val watchSleepText: String = "--",
     val notifications: List<InterceptedNotification> = emptyList(),
     val activeStatusNotifications: List<ActiveStatusNotification> = emptyList(),
     val activeStatusNotificationCount: Int = 0,
@@ -398,6 +410,13 @@ data class PipUiState(
     val audioPositionMs: Long = 0L,
     val audioDurationMs: Long = 0L,
     val radioVolume: Float = 0.65f,
+    val activeDeckLabel: String = "DECK A",
+    val incomingDeckLabel: String? = null,
+    val isCrossfading: Boolean = false,
+    val crossfadeProgress: Float = 0f,
+    val outgoingDeckGain: Float = 1f,
+    val incomingDeckGain: Float = 0f,
+    val preloadedNextTrackTitle: String? = null,
     val stopwatchRunning: Boolean = false,
     val stopwatchMillis: Long = 0L,
 )

@@ -34,17 +34,19 @@ import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SignalCellularAlt
-import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
@@ -57,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,6 +70,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,6 +94,7 @@ import com.example.InterceptedNotification
 import com.example.R
 import com.example.data.GalleryItem
 import com.example.data.MainTab
+import com.example.data.PipUiState
 import com.example.system.TerminalNetworkType
 import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.LocalPipPalette
@@ -97,7 +104,7 @@ fun PipTerminalStatusBar(
     timeCompact: String,
     activeNotifications: List<ActiveStatusNotification>,
     totalNotificationCount: Int,
-    isDeefitBridgeEnabled: Boolean,
+    isNotificationAccessEnabled: Boolean,
     isBluetoothEnabled: Boolean,
     networkType: TerminalNetworkType,
     batteryPct: Int,
@@ -165,7 +172,7 @@ fun PipTerminalStatusBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (visibleIcons.isEmpty()) {
-                        if (!isDeefitBridgeEnabled) {
+                        if (!isNotificationAccessEnabled) {
                             Icon(
                                 imageVector = Icons.Filled.NotificationsOff,
                                 contentDescription = "Acceso a avisos desactivado",
@@ -196,7 +203,7 @@ fun PipTerminalStatusBar(
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = fallbackIconForPackage(notif.appPackage, notif.isDeefitSource),
+                                        imageVector = fallbackIconForPackage(notif.appPackage),
                                         contentDescription = notif.title,
                                         tint = primary,
                                         modifier = Modifier.size(14.dp),
@@ -390,8 +397,7 @@ private fun SegmentedTerminalBattery(
     }
 }
 
-private fun fallbackIconForPackage(pkg: String, isDeefitSource: Boolean): ImageVector {
-    if (isDeefitSource) return Icons.Filled.Watch
+private fun fallbackIconForPackage(pkg: String): ImageVector {
     val p = pkg.lowercase()
     return when {
         p.contains("whatsapp") || p.contains("telegram") || p.contains("messaging") || p.contains("mms") || p.contains("sms") ->
@@ -413,9 +419,11 @@ fun PipHeaderBar(
     notificationCount: Int,
     isTorchOn: Boolean,
     isNightMode: Boolean,
+    isOptimizing: Boolean = false,
     onToggleTorch: () -> Unit,
     onToggleNightMode: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOptimizePhone: () -> Unit = {},
     weatherTempC: Float? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -491,6 +499,29 @@ fun PipHeaderBar(
             }
 
             Surface(
+                onClick = onOptimizePhone,
+                color = if (isOptimizing) primary else palette.soft,
+                contentColor = if (isOptimizing) Color.Black else primary,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, if (isOptimizing) primary else dim),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("btn_header_optimize"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CleaningServices,
+                        contentDescription = "Optimizar teléfono",
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+
+            Surface(
                 onClick = onToggleNightMode,
                 color = if (isNightMode) primary else palette.soft,
                 contentColor = if (isNightMode) Color.Black else primary,
@@ -501,7 +532,7 @@ fun PipHeaderBar(
                     .testTag("btn_header_night_mode"),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -524,7 +555,7 @@ fun PipHeaderBar(
                     .testTag("btn_header_torch"),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -676,7 +707,7 @@ fun PipPanelBox(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (highlighted) palette.soft else Color(0xFF040704))
+            .background(if (highlighted) palette.soft else AmoledBlack)
             .border(1.dp, border, RoundedCornerShape(10.dp))
             .padding(10.dp),
         content = content,
@@ -712,7 +743,7 @@ fun PipProgressBar(
 @Composable
 fun PipNotificationCenterDialog(
     notifications: List<InterceptedNotification>,
-    isDeefitBridgeEnabled: Boolean,
+    isNotificationAccessEnabled: Boolean,
     onOpenSourceApp: (String, String) -> Unit,
     onDismissNotification: (String) -> Unit,
     onClearAll: () -> Unit,
@@ -801,7 +832,7 @@ fun PipNotificationCenterDialog(
                         Text("LIMPIAR AVISOS", style = MaterialTheme.typography.labelSmall)
                     }
 
-                    if (!isDeefitBridgeEnabled) {
+                    if (!isNotificationAccessEnabled) {
                         Button(
                             onClick = onOpenBridgeSettings,
                             colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
@@ -818,10 +849,10 @@ fun PipNotificationCenterDialog(
                 if (notifications.isEmpty()) {
                     PipPanelBox {
                         Text(
-                            text = if (isDeefitBridgeEnabled) {
-                                "SIN AVISOS RECIENTES DEL TELÉFONO NI DEEFIT PRO."
+                            text = if (isNotificationAccessEnabled) {
+                                "SIN NOTIFICACIONES RECIENTES DEL TELÉFONO."
                             } else {
-                                "ACTIVA EL ACCESO A NOTIFICACIONES PARA VER AVISOS DEL TELÉFONO Y DEEFIT PRO."
+                                "ACTIVA EL ACCESO A NOTIFICACIONES PARA VER AVISOS DEL TELÉFONO."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.mid,
@@ -835,7 +866,7 @@ fun PipNotificationCenterDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(notifications, key = { it.id }) { notif ->
-                            PipPanelBox(highlighted = notif.isDeefitSource) {
+                            PipPanelBox {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -843,7 +874,7 @@ fun PipNotificationCenterDialog(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = (if (notif.isDeefitSource) "[DEEFIT] " else "") + notif.title.uppercase(),
+                                            text = notif.title.uppercase(),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = primary,
                                             maxLines = 1,
@@ -1115,3 +1146,276 @@ fun PipGalleryModal(
         }
     }
 }
+
+@Composable
+fun PipPpgScannerDialog(
+    state: PipUiState,
+    onStartMeasure: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onCancelAndClose: () -> Unit,
+) {
+    val palette = LocalPipPalette.current
+    val primary = MaterialTheme.colorScheme.primary
+    val t = state.telemetry
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (state.isPpgMeasuring) {
+                onCancelAndClose()
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onCancelAndClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .padding(14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AmoledBlack)
+                    .border(2.dp, primary, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Favorite,
+                            contentDescription = null,
+                            tint = primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "ESCÁNER ÓPTICO PPG // BPM & SpO2",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = onCancelAndClose,
+                        color = palette.soft,
+                        contentColor = primary,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, primary),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("btn_ppg_dialog_close"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cerrar escáner PPG", modifier = Modifier.size(15.dp))
+                            Text("CERRAR", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                PipPanelBox(highlighted = state.ppgFingerDetected) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = when {
+                                state.isPpgMeasuring && state.ppgFingerDetected -> "● SEÑAL ÓPTICA DETECTADA"
+                                state.isPpgMeasuring -> "◌ ESPERANDO DEDO EN LENTE + FLASH"
+                                state.ppgErrorMessage != null -> "▲ LECTURA INTERRUMPIDA"
+                                else -> "✓ LISTO PARA ESCANEAR"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.ppgFingerDetected) primary else palette.bright,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.isPpgMeasuring) {
+                            Text(
+                                text = "${state.ppgRemainingSec}s",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = primary,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = state.ppgStatusMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mid,
+                    )
+                }
+
+                // Live PPG Pulse Waveform Canvas
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AmoledBlack)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                        .testTag("canvas_ppg_live_wave"),
+                ) {
+                    val cols = 8
+                    val rows = 4
+                    for (c in 1 until cols) {
+                        val x = size.width * c / cols
+                        drawLine(primary.copy(alpha = 0.14f), Offset(x, 0f), Offset(x, size.height), 1f)
+                    }
+                    for (r in 1 until rows) {
+                        val y = size.height * r / rows
+                        drawLine(primary.copy(alpha = 0.14f), Offset(0f, y), Offset(size.width, y), 1f)
+                    }
+
+                    val samples = state.ppgWaveHistory
+                    if (samples.size >= 2) {
+                        val path = Path()
+                        val minV = samples.minOrNull() ?: 0f
+                        val maxV = samples.maxOrNull() ?: 1f
+                        val span = (maxV - minV).coerceAtLeast(0.08f)
+                        val padY = size.height * 0.14f
+                        val usableH = (size.height - padY * 2f).coerceAtLeast(10f)
+                        samples.forEachIndexed { idx, v ->
+                            val x = (idx.toFloat() / (samples.size - 1).coerceAtLeast(1)) * size.width
+                            val norm = ((v - minV) / span).coerceIn(0f, 1f)
+                            val y = size.height - padY - norm * usableH
+                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = primary,
+                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    } else {
+                        val midY = size.height / 2f
+                        drawLine(
+                            color = primary.copy(alpha = 0.5f),
+                            start = Offset(0f, midY),
+                            end = Offset(size.width, midY),
+                            strokeWidth = 1.6.dp.toPx(),
+                        )
+                    }
+                }
+
+                if (state.isPpgMeasuring) {
+                    PipProgressBar(progress = state.ppgProgress, heightDp = 10)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                    ) {
+                        Text("PULSO ESTIMADO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                        Text(
+                            text = "${t.bpm?.toString() ?: "--"} BPM",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = primary,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.testTag("text_ppg_modal_bpm"),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                    ) {
+                        Text("SpO2 ESTIMADO", style = MaterialTheme.typography.labelSmall, color = palette.mid)
+                        Text(
+                            text = "${t.spo2?.let { "$it%" } ?: "--%"}",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = primary,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.testTag("text_ppg_modal_spo2"),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Estimación óptica de referencia · Mantén cubiertos lente trasera y flash sin presionar fuerte" +
+                        (t.lastPpgTimeText?.let { " · Última: $it" } ?: ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mid,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!state.hasCameraPermission) {
+                        Button(
+                            onClick = onRequestCameraPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("btn_ppg_grant_camera"),
+                        ) {
+                            Icon(Icons.Filled.Sensors, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("PERMITIR CÁMARA", style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else if (!state.isPpgMeasuring) {
+                        Button(
+                            onClick = onStartMeasure,
+                            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = Color.Black),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("btn_ppg_start_again"),
+                        ) {
+                            Icon(Icons.Filled.Sensors, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("MEDIR DE NUEVO", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onCancelAndClose,
+                        border = BorderStroke(1.dp, primary),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = primary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("btn_ppg_cancel_close"),
+                    ) {
+                        Text(
+                            text = if (state.isPpgMeasuring) "CANCELAR Y APAGAR FLASH" else "CERRAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
